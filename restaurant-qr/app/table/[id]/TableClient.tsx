@@ -37,14 +37,16 @@ export default function TableClient({ tableId }: { tableId: string }) {
   const [orderStatus, setOrderStatus] = useState<string | null>(null);
   useEffect(() => {
     if (!orderId || !receiptToken) return;
+    const currentOrderId = orderId;
+    const currentReceiptToken = receiptToken;
 
     let cancelled = false;
 
     async function loadStatus() {
       try {
         const response = await fetch(
-          `${API_BASE}/orders/${encodeURIComponent(orderId)}`,
-          { headers: { Authorization: `Bearer ${receiptToken}` } },
+          `${API_BASE}/orders/${encodeURIComponent(currentOrderId)}`,
+          { headers: { Authorization: `Bearer ${currentReceiptToken}` } },
         );
         if (!response.ok) throw new Error(await responseError(response));
 
