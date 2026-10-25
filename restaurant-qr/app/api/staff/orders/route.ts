@@ -1,6 +1,6 @@
 import { getStaffSession } from "../../../lib/session";
 
-export async function GET() {
+export async function GET(request: Request) {
   const session = await getStaffSession();
 
   if (!session.isLoggedIn) {
@@ -17,7 +17,11 @@ export async function GET() {
     );
   }
 
-  const backendResponse = await fetch(`${apiUrl}/orders`, {
+  const date = new URL(request.url).searchParams.get("date");
+  const backendUrl = new URL(`${apiUrl}/orders`);
+  if (date) backendUrl.searchParams.set("date", date);
+
+  const backendResponse = await fetch(backendUrl, {
     headers: {
       Authorization: `Bearer ${staffApiKey}`,
     },

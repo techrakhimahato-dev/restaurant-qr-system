@@ -68,8 +68,14 @@ export default function TableClient({ tableId }: { tableId: string }) {
     }
 
     void loadStatus();
+
+    const intervalId = window.setInterval(() => {
+      void loadStatus();
+    }, 15_000);
+
     return () => {
       cancelled = true;
+      window.clearInterval(intervalId);
     };
   }, [orderId, receiptToken]);
   useEffect(() => {

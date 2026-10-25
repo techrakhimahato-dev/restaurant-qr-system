@@ -28,11 +28,14 @@ export default function OrderBoard() {
     (order) => order.status === "preparing",
   );
   const readyOrders = orders.filter((order) => order.status === "ready");
+  const completedOrders = orders.filter((order) => order.status === "completed");
+  const cancelledOrders = orders.filter((order) => order.status === "cancelled");
+  const [selectedDate, setSelectedDate] = useState("");
 
   useEffect(() => {
     async function loadOrders() {
       try {
-        const response = await fetch("/api/staff/orders", {
+        const response = await fetch(`/api/staff/orders${selectedDate ? `?date=${selectedDate}` : ''}`, {
           cache: "no-store",
         });
         const data = await response.json();
@@ -50,7 +53,14 @@ export default function OrderBoard() {
     }
 
     void loadOrders();
-  }, []);
+    const intervalId = window.setInterval(() => {
+      void loadOrders();
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [selectedDate]);
 
   async function updateOrderStatus(orderId: string, status: OrderStatus) {
     setError(null);
@@ -86,8 +96,8 @@ export default function OrderBoard() {
   function renderOrders(
     statusOrders: Order[],
     emptyMessage: string,
-    nextStatus: OrderStatus,
-    buttonLabel: string,
+    nextStatus?: OrderStatus,
+    buttonLabel?: string,
   ) {
     if (statusOrders.length === 0) return <p>{emptyMessage}</p>;
 
@@ -102,13 +112,15 @@ export default function OrderBoard() {
           ))}
         </ul>
         <p>Total: Rs. {order.total}</p>
-        <button
-          type="button"
-          disabled={updatingOrderId === order.id}
-          onClick={() => void updateOrderStatus(order.id, nextStatus)}
-        >
-          {updatingOrderId === order.id ? "Updating..." : buttonLabel}
-        </button>
+        {nextStatus !== undefined && buttonLabel !== undefined && (
+          <button
+            type="button"
+            disabled={updatingOrderId === order.id}
+            onClick={() => void updateOrderStatus(order.id, nextStatus)}
+          >
+            {updatingOrderId === order.id ? "Updating..." : buttonLabel}
+          </button>
+        )}
       </article>
     ));
   }
@@ -119,6 +131,14 @@ export default function OrderBoard() {
     <>
       {error && <p role="alert">{error}</p>}
       <div className="order-board">
+        <label>
+          Order date
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(event) => setSelectedDate(event.target.value)}
+          />
+        </label>
         <section>
           <h2>New Orders</h2>
           {renderOrders(
@@ -144,6 +164,20 @@ export default function OrderBoard() {
             "No orders are waiting to be served.",
             "completed",
             "Complete order",
+          )}
+        </section>
+        <section>
+          <h2>Completed Orders</h2>
+          {renderOrders(
+            completedOrders,
+            "Orders that have been completed.",
+          )}
+        </section>
+        <section>
+          <h2>Cancelled Orders</h2>
+          {renderOrders(
+            cancelledOrders,
+            "Orders that have been cancelled.",
           )}
         </section>
       </div>

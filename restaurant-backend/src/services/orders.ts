@@ -84,10 +84,20 @@ export async function listOrders(options: {
   status?: string;
   tableId?: string;
   limit: number;
+  date?: string;
 }) {
   const filter: Record<string, unknown> = {};
   if (options.status) filter.status = options.status;
   if (options.tableId) filter.tableId = options.tableId;
+  if (options.date) {
+  const dayStart = new Date(`${options.date}T00:00:00+05:45`);
+  const nextDayStart = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+
+  filter.createdAt = {
+    $gte: dayStart,
+    $lt: nextDayStart,
+  };
+}
   return Order.find(filter)
     .sort({ createdAt: -1 })
     .limit(options.limit)
