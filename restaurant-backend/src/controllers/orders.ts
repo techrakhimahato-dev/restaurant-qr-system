@@ -1,16 +1,21 @@
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import mongoose from "mongoose";
 import { HttpError } from "../lib/errors.ts";
 import {
   createOrder,
   getOrderById,
   listOrders,
+  decideOrderApproval,
+  confirmOrderApproval,
   updateOrderStatus,
 } from "../services/orders.ts";
 import { orderStatuses } from "../models/Order.ts";
+import type { Server as SocketServer } from "socket.io";
 import {
   validateCreateOrder,
   validateOrderStatus,
+  validateOrderApprovalDecision,
+  validateOrderConfirmation,
   validateTableId,
 } from "../validation/orders.ts";
 
@@ -28,11 +33,28 @@ type OrderRecord = {
   }>;
   total: number;
   status: string;
+  approvalStatus?: string;
+  approvalCode?: string;
+  approvalCodeExpiresAt?: Date;
+  paymentStatus?: {
+    status: string;
+  };
   createdAt: Date;
   updatedAt?: Date;
 };
 
-function serializeOrder(order: OrderRecord) {
+function notifyStaffOrderQueue(request: Request) {
+  const socketServer = request.app.get("staffSocket") as SocketServer | undefined;
+  socketServer?.to("staff").emit("orders:changed");
+}
+
+function serializeOrder(order: OrderRecord, includeCustomerCode = false) {
+  const hasLiveCustomerCode =
+    includeCustomerCode &&
+    order.approvalStatus === "awaiting_customer" &&
+    typeof order.approvalCode === "string" &&
+    order.approvalCodeExpiresAt !== undefined &&
+    order.approvalCodeExpiresAt > new Date();
   return {
     id: order._id.toString(),
     tableId: order.tableId,
@@ -45,6 +67,9 @@ function serializeOrder(order: OrderRecord) {
     })),
     total: order.total,
     status: order.status,
+    approvalStatus: order.approvalStatus ?? "released",
+    ...(hasLiveCustomerCode ? { confirmationCode: order.approvalCode } : {}),
+    paymentStatus: order.paymentStatus?.status ?? "unpaid",
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
   };
@@ -53,6 +78,7 @@ function serializeOrder(order: OrderRecord) {
 export const postOrder: RequestHandler = async (request, response) => {
   const input = validateCreateOrder(request.body);
   const { order, receiptToken } = await createOrder(input);
+  notifyStaffOrderQueue(request);
   response.status(201).json({ order: serializeOrder(order), receiptToken });
 };
 
@@ -60,14 +86,41 @@ export const getOrder: RequestHandler = async (request, response) => {
   const orderId = request.params.orderId;
   if (!objectIdPattern.test(orderId))
     throw new HttpError(400, "orderId must be a valid MongoDB ObjectId");
+  const receiptToken = getReceiptToken(request);
+  const order = await getOrderById(orderId, receiptToken);
+  if (!order) throw new HttpError(404, "Order was not found");
+  response.json({ order: serializeOrder(order, true) });
+};
+
+function getReceiptToken(request: Request): string {
   const tokenMatch = /^Bearer ([a-f0-9]{64})$/i.exec(
     request.get("authorization") ?? "",
   );
-  if (!tokenMatch) {
-    throw new HttpError(401, "A valid receipt token is required");
+  if (!tokenMatch) throw new HttpError(401, "A valid receipt token is required");
+  return tokenMatch[1];
+}
+
+export const patchOrderApproval: RequestHandler = async (request, response) => {
+  const orderId = request.params.orderId;
+  if (!mongoose.isValidObjectId(orderId) || !objectIdPattern.test(orderId)) {
+    throw new HttpError(400, "orderId must be a valid MongoDB ObjectId");
   }
-  const order = await getOrderById(orderId, tokenMatch[1]);
-  if (!order) throw new HttpError(404, "Order was not found");
+  const decision = validateOrderApprovalDecision(request.body);
+  const order = await decideOrderApproval(orderId, decision);
+  if (!order) throw new HttpError(409, "Order is no longer waiting for staff approval");
+  notifyStaffOrderQueue(request);
+  response.json({ order: serializeOrder(order) });
+};
+
+export const postOrderConfirmation: RequestHandler = async (request, response) => {
+  const orderId = request.params.orderId;
+  if (!mongoose.isValidObjectId(orderId) || !objectIdPattern.test(orderId)) {
+    throw new HttpError(400, "orderId must be a valid MongoDB ObjectId");
+  }
+  const receiptToken = getReceiptToken(request);
+  const code = validateOrderConfirmation(request.body);
+  const order = await confirmOrderApproval(orderId, receiptToken, code);
+  notifyStaffOrderQueue(request);
   response.json({ order: serializeOrder(order) });
 };
 
@@ -127,5 +180,6 @@ export const patchOrderStatus: RequestHandler = async (request, response) => {
   const status = validateOrderStatus(request.body.status);
   const order = await updateOrderStatus(orderId, status);
   if (!order) throw new HttpError(404, "Order was not found");
+  notifyStaffOrderQueue(request);
   response.json({ order: serializeOrder(order) });
 };

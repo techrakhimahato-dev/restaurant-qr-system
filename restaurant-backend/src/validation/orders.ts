@@ -4,20 +4,43 @@ import { HttpError } from "../lib/errors.ts";
 export type CreateOrderInput = {
   tableId: string;
   items: Array<{ menuItemId: string; quantity: number }>;
+  paymentMethod?: "cash" | "E-sewa" | "Khalti";
 };
 
-const objectIdPattern = /^[a-f\d]{24}$/i;
-const tableIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+export type OrderApprovalDecision = "accept" | "reject";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+const objectIdPattern = /^[a-f\d]{24}$/i;
+const tableIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 
 export function validateTableId(value: unknown): string {
   if (typeof value !== "string" || !tableIdPattern.test(value)) {
     throw new HttpError(400, "tableId must contain 1 to 64 letters, numbers, underscores, or hyphens");
   }
   return value;
+}
+
+export function validateOrderApprovalDecision(body: unknown): OrderApprovalDecision {
+  if (!isRecord(body) || Object.keys(body).length !== 1 || !("decision" in body)) {
+    throw new HttpError(400, "Request body must contain only decision");
+  }
+  if (body.decision !== "accept" && body.decision !== "reject") {
+    throw new HttpError(400, "decision must be accept or reject");
+  }
+  return body.decision;
+}
+
+export function validateOrderConfirmation(body: unknown): string {
+  if (!isRecord(body) || Object.keys(body).length !== 1 || !("code" in body)) {
+    throw new HttpError(400, "Request body must contain only code");
+  }
+  if (typeof body.code !== "string" || !/^\d{6}$/.test(body.code)) {
+    throw new HttpError(400, "code must be a six-digit number");
+  }
+  return body.code;
 }
 
 export function validateCreateOrder(body: unknown): CreateOrderInput {

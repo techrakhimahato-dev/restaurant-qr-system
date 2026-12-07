@@ -26,7 +26,9 @@ export default function TableClient({ tableId }: { tableId: string }) {
   const [cart, setCart] = useState<MenuItem[]>([]);
   const [menu, setMenu] = useState<MenuItem[]>([]);
   const [tableName, setTableName] = useState<string | null>(null);
-  const [activeCategory, setActiveCategory] = useState("All");
+  const [selectedCategories, setSelectedCategories] = useState<string[]>(["All"]);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [sortOrder, setSortOrder] = useState("recommended");
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
@@ -35,6 +37,10 @@ export default function TableClient({ tableId }: { tableId: string }) {
   const [orderId, setOrderId] = useState<string | null>(null);
   const [receiptToken, setReceiptToken] = useState<string | null>(null);
   const [orderStatus, setOrderStatus] = useState<string | null>(null);
+  const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
+  const [confirmationCode, setConfirmationCode] = useState<string | null>(null);
+  const [codeInput, setCodeInput] = useState("");
+  const [isConfirmingCode, setIsConfirmingCode] = useState(false);
   useEffect(() => {
     if (!orderId || !receiptToken) return;
     const currentOrderId = orderId;
@@ -51,11 +57,19 @@ export default function TableClient({ tableId }: { tableId: string }) {
         if (!response.ok) throw new Error(await responseError(response));
 
         const payload = await response.json();
-        if (typeof payload.order?.status !== "string") {
+        if (typeof payload.order?.status !== "string" || typeof payload.order?.approvalStatus !== "string") {
           throw new Error("Order status response was invalid");
         }
 
-        if (!cancelled) setOrderStatus(payload.order.status);
+        if (!cancelled) {
+          setOrderStatus(payload.order.status);
+          setApprovalStatus(payload.order.approvalStatus);
+          setConfirmationCode(
+            typeof payload.order.confirmationCode === "string"
+              ? payload.order.confirmationCode
+              : null,
+          );
+        }
       } catch (error) {
         if (!cancelled) {
           setCheckoutError(
@@ -87,6 +101,9 @@ export default function TableClient({ tableId }: { tableId: string }) {
       setOrderId(null);
       setReceiptToken(null);
       setOrderStatus(null);
+      setApprovalStatus(null);
+      setConfirmationCode(null);
+      setCodeInput("");
       const storageKey = `current-order:${tableId}`;
       const storedOrder = sessionStorage.getItem(storageKey);
 
@@ -154,10 +171,27 @@ export default function TableClient({ tableId }: { tableId: string }) {
     () => ["All", ...new Set(menu.map((item) => categoryName(item.category)))],
     [menu],
   );
-  const visibleMenu =
-    activeCategory === "All"
-      ? menu
-      : menu.filter((item) => categoryName(item.category) === activeCategory);
+  const visibleMenu = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    const filtered = menu.filter((item) => {
+      const matchesCategory =
+        selectedCategories.includes("All") ||
+        selectedCategories.includes(categoryName(item.category));
+      const matchesSearch =
+        query.length === 0 ||
+        item.name.toLowerCase().includes(query) ||
+        (item.description ?? "").toLowerCase().includes(query) ||
+        categoryName(item.category).toLowerCase().includes(query);
+      return matchesCategory && matchesSearch;
+    });
+
+    return [...filtered].sort((first, second) => {
+      if (sortOrder === "price-low") return first.price - second.price;
+      if (sortOrder === "price-high") return second.price - first.price;
+      if (sortOrder === "name") return first.name.localeCompare(second.name);
+      return menu.indexOf(first) - menu.indexOf(second);
+    });
+  }, [menu, searchTerm, selectedCategories, sortOrder]);
   const cartCount = cart.reduce((sum, item) => sum + (item.quantity ?? 1), 0);
 
   function addToCart(item: MenuItem) {
@@ -186,6 +220,17 @@ export default function TableClient({ tableId }: { tableId: string }) {
     );
   }
 
+  function toggleCategory(category: string) {
+    setSelectedCategories((current) => {
+      if (category === "All") return ["All"];
+      const selected = current.filter((value) => value !== "All");
+      const next = selected.includes(category)
+        ? selected.filter((value) => value !== category)
+        : [...selected, category];
+      return next.length > 0 ? next : ["All"];
+    });
+  }
+
   async function refreshOrderStatus() {
     if (!orderId || !receiptToken || isRefreshingStatus) return;
     setCheckoutError(null);
@@ -199,9 +244,15 @@ export default function TableClient({ tableId }: { tableId: string }) {
       );
       if (!response.ok) throw new Error(await responseError(response));
       const payload = await response.json();
-      if (typeof payload.order?.status !== "string")
+      if (typeof payload.order?.status !== "string" || typeof payload.order?.approvalStatus !== "string")
         throw new Error("Order status response was invalid");
       setOrderStatus(payload.order.status);
+      setApprovalStatus(payload.order.approvalStatus);
+      setConfirmationCode(
+        typeof payload.order.confirmationCode === "string"
+          ? payload.order.confirmationCode
+          : null,
+      );
     } catch (error) {
       setCheckoutError(
         error instanceof Error
@@ -210,6 +261,35 @@ export default function TableClient({ tableId }: { tableId: string }) {
       );
     } finally {
       setIsRefreshingStatus(false);
+    }
+  }
+
+  async function confirmOrderCode() {
+    if (!orderId || !receiptToken || codeInput.length !== 6 || isConfirmingCode) return;
+    setCheckoutError(null);
+    setIsConfirmingCode(true);
+    try {
+      const response = await fetch(
+        `${API_BASE}/orders/${encodeURIComponent(orderId)}/confirm`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${receiptToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ code: codeInput }),
+        },
+      );
+      if (!response.ok) throw new Error(await responseError(response));
+      const payload = await response.json();
+      setApprovalStatus(payload.order?.approvalStatus ?? null);
+      setOrderStatus(payload.order?.status ?? null);
+      setConfirmationCode(null);
+      setCodeInput("");
+    } catch (error) {
+      setCheckoutError(error instanceof Error ? error.message : "Could not confirm the code");
+    } finally {
+      setIsConfirmingCode(false);
     }
   }
 
@@ -235,6 +315,8 @@ export default function TableClient({ tableId }: { tableId: string }) {
         throw new Error("Order response was invalid");
       if (typeof payload.receiptToken !== "string")
         throw new Error("Order response was invalid");
+      setApprovalStatus(payload.order.approvalStatus ?? "awaiting_staff");
+      setOrderStatus(payload.order.status ?? "pending");
       setOrderId(payload.order.id);
       setReceiptToken(payload.receiptToken);
       sessionStorage.setItem(
@@ -255,110 +337,97 @@ export default function TableClient({ tableId }: { tableId: string }) {
   }
 
   return (
-    <main id="top" className="restaurant-page">
+    <main id="top" className="restaurant-page table-menu-page">
       <div className="page-shell">
         <RestaurantNav
           tableName={tableName ?? `Table ${tableId}`}
           cartCount={cartCount}
         />
 
-        <section className="hero" aria-labelledby="hero-title">
-          <div className="hero-copy">
-            <p className="eyebrow">
-              <span className="eyebrow-line" /> GOOD FOOD, GOOD COMPANY
-            </p>
-            <h1 id="hero-title">
-              A little taste
-              <br />
-              of the <em>Himalayas.</em>
-            </h1>
-            <p className="hero-description">
-              Made with care, inspired by the mountains, and served fresh to
-              your table.
-            </p>
-            <a className="hero-cta" href="#menu">
-              Explore the menu <span aria-hidden="true">↓</span>
-            </a>
-            <div className="hero-footnote">
-              <span>01</span>
-              <span>FRESHLY PREPARED · ALWAYS WELCOMING</span>
-            </div>
-          </div>
-          <div
-            className="hero-art"
-            aria-label="Decorative teal and cream restaurant illustration"
-            role="img"
-          >
-            <div className="art-sun" />
-            <div className="art-arch art-arch-back" />
-            <div className="art-arch art-arch-front" />
-            <div className="art-table">
-              <span />
-              <span />
-              <span />
-            </div>
-            <p className="art-caption">
-              A seat is waiting
-              <br />
-              just for you.
-            </p>
-            <span className="art-stamp">H · R</span>
-          </div>
-        </section>
-
         <section
           className="menu-section"
           id="menu"
           aria-labelledby="menu-title"
         >
-          <div className="section-heading">
+          <div className="menu-page-heading">
             <div>
-              <p className="eyebrow">FROM OUR KITCHEN</p>
-              <h2 id="menu-title">
-                The menu<span>.</span>
-              </h2>
+              <p className="breadcrumbs"><a href="#top">Home</a><span>/</span>Full menu</p>
+              <h1 id="menu-title">Full Menu</h1>
+              <p className="menu-page-description">
+                {menu.length} dishes made fresh for {tableName ?? "your table"}
+              </p>
             </div>
-            <p className="section-intro">
-              Find a new favorite, or settle in with an old one.
-            </p>
+            <form
+              className="menu-search"
+              role="search"
+              onSubmit={(event) => event.preventDefault()}
+            >
+              <span aria-hidden="true">⌕</span>
+              <input
+                aria-label="Search menu"
+                value={searchTerm}
+                onChange={(event) => setSearchTerm(event.target.value)}
+                placeholder="Search dishes or categories…"
+              />
+              {searchTerm && (
+                <button type="button" onClick={() => setSearchTerm("")}>
+                  Clear
+                </button>
+              )}
+            </form>
           </div>
 
           <div className="menu-layout">
-            <aside className="menu-aside">
-              <span className="aside-number">01 / MENU</span>
-              <p>
-                Thoughtfully made.
-                <br />
-                Joyfully shared.
-              </p>
-              {!isLoading && !loadError && menu.length > 0 && (
-                <nav
-                  className="category-nav"
-                  aria-label="Filter menu by category"
+            <aside className="menu-filters" id="categories">
+              <div className="filter-heading">
+                <h2>Filters</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategories(["All"]);
+                    setSearchTerm("");
+                    setSortOrder("recommended");
+                  }}
                 >
-                  {categories.map((category) => (
-                    <button
-                      key={category}
-                      type="button"
-                      className={
-                        activeCategory === category
-                          ? "category-filter active"
-                          : "category-filter"
-                      }
-                      onClick={() => setActiveCategory(category)}
-                    >
-                      {category}
-                      <span aria-hidden="true">↗</span>
-                    </button>
-                  ))}
-                </nav>
-              )}
+                  Clear all
+                </button>
+              </div>
+              <fieldset className="category-filter-group">
+                <legend>Category</legend>
+                {categories.map((category) => (
+                  <label className="category-checkbox" key={category}>
+                    <input
+                      type="checkbox"
+                      name="menu-category"
+                      checked={selectedCategories.includes(category)}
+                      onChange={() => toggleCategory(category)}
+                    />
+                    <span>{category}</span>
+                  </label>
+                ))}
+              </fieldset>
+              <div className="filter-note">
+                <span aria-hidden="true">✦</span>
+                <p>Everything is prepared fresh when you order.</p>
+              </div>
             </aside>
 
             <div className="menu-content">
+              <div className="menu-toolbar">
+                <strong>{visibleMenu.length} menu items</strong>
+                <label className="sort-control">
+                  <span>Sort by</span>
+                  <select value={sortOrder} onChange={(event) => setSortOrder(event.target.value)}>
+                    <option value="recommended">Recommended</option>
+                    <option value="name">Name</option>
+                    <option value="price-low">Price: low to high</option>
+                    <option value="price-high">Price: high to low</option>
+                  </select>
+                </label>
+              </div>
               {isLoading && (
                 <p className="status-message" role="status">
-                  Setting the table and bringing up the menu…
+                  Bringing up the menu…
                 </p>
               )}
               {loadError && (
@@ -376,14 +445,11 @@ export default function TableClient({ tableId }: { tableId: string }) {
                   The menu is being prepared. Please check back soon.
                 </p>
               )}
-              {!isLoading &&
-                !loadError &&
-                menu.length > 0 &&
-                visibleMenu.length === 0 && (
+              {!isLoading && !loadError && menu.length > 0 && visibleMenu.length === 0 && (
                   <p className="status-message">
-                    No dishes in this category yet.
+                    No dishes match these filters. Try another category or search.
                   </p>
-                )}
+              )}
               <div className="menu-grid">
                 {!isLoading &&
                   !loadError &&
@@ -405,9 +471,9 @@ export default function TableClient({ tableId }: { tableId: string }) {
           aria-labelledby="order-section-title"
         >
           <div className="order-section-copy">
-            <p className="eyebrow">AT YOUR TABLE</p>
-            <h2 id="order-section-title">Make it a meal.</h2>
-            <p>Add a few favorites and we’ll get your order to the kitchen.</p>
+            <p className="eyebrow">YOUR TABLE · {tableName ?? tableId}</p>
+            <h2 id="order-section-title">Your order</h2>
+            <p>Add your favorites, then review your order before sending it to the team.</p>
           </div>
           <Cart
             cart={cart}
@@ -418,6 +484,12 @@ export default function TableClient({ tableId }: { tableId: string }) {
             checkoutError={checkoutError}
             orderId={orderId}
             orderStatus={orderStatus}
+            approvalStatus={approvalStatus}
+            confirmationCode={confirmationCode}
+            codeInput={codeInput}
+            isConfirming={isConfirmingCode}
+            onCodeInput={setCodeInput}
+            onConfirmCode={confirmOrderCode}
             onRefreshStatus={refreshOrderStatus}
             isRefreshingStatus={isRefreshingStatus}
           />

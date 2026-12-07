@@ -9,6 +9,12 @@ type CartProps = {
   checkoutError: string | null;
   orderId: string | null;
   orderStatus: string | null;
+  approvalStatus: string | null;
+  confirmationCode: string | null;
+  codeInput: string;
+  isConfirming: boolean;
+  onCodeInput: (value: string) => void;
+  onConfirmCode: () => void;
   onRefreshStatus: () => void;
   isRefreshingStatus: boolean;
 };
@@ -22,6 +28,12 @@ export default function Cart({
   checkoutError,
   orderId,
   orderStatus,
+  approvalStatus,
+  confirmationCode,
+  codeInput,
+  isConfirming,
+  onCodeInput,
+  onConfirmCode,
   onRefreshStatus,
   isRefreshingStatus,
 }: CartProps) {
@@ -45,6 +57,32 @@ export default function Cart({
             <strong>Order received</strong>
             <p>Keep this order ID: <span className="order-id">{orderId}</span></p>
             {orderStatus && <p>Current status: {orderStatus}</p>}
+            {approvalStatus === "awaiting_staff" && (
+              <p>Your order is waiting for staff approval. It has not reached the kitchen yet.</p>
+            )}
+            {approvalStatus === "awaiting_customer" && confirmationCode && (
+              <div className="confirmation-code-panel">
+                <p>Staff accepted your order. Enter this one-time code to send it to the kitchen:</p>
+                <strong className="confirmation-code">{confirmationCode}</strong>
+                <label htmlFor="order-confirmation-code">One-time code</label>
+                <input
+                  id="order-confirmation-code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  value={codeInput}
+                  onChange={(event) => onCodeInput(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                />
+                <button type="button" onClick={onConfirmCode} disabled={isConfirming || codeInput.length !== 6}>
+                  {isConfirming ? "Confirming…" : "Confirm and send to kitchen"}
+                </button>
+                <small>This code expires after five minutes and can be used once.</small>
+              </div>
+            )}
+            {approvalStatus === "released" && <p>Your order is confirmed and has been sent to the kitchen.</p>}
+            {approvalStatus === "rejected" && <p>Staff could not accept this order. Please ask a team member for help.</p>}
+            {approvalStatus === "expired" && <p>The code expired or had too many incorrect attempts. Please ask staff to accept the order again.</p>}
             <button className="order-status-refresh" type="button" onClick={onRefreshStatus} disabled={isRefreshingStatus}>
               {isRefreshingStatus ? "Checking status…" : "Refresh order status"}
             </button>

@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { HttpError } from "../lib/errors.ts";
 import { MenuItem } from "../models/MenuItem.ts";
 import { Order } from "../models/Order.ts";
@@ -64,7 +64,9 @@ export async function createOrder(input: CreateOrderInput) {
     tableId: table.tableId,
     items: orderItems,
     total,
+    approvalStatus: "awaiting_staff",
     receiptTokenHash,
+    paymentStatus: { status: "unpaid" },
   });
 
   return { order, receiptToken };
@@ -75,9 +77,134 @@ export async function getOrderById(orderId: string, receiptToken: string) {
     .update(receiptToken)
     .digest("hex");
 
-  return Order.findOne({ _id: orderId, receiptTokenHash }).select(
-    "tableId items total status createdAt updatedAt",
+  const order = await Order.findOne({ _id: orderId, receiptTokenHash })
+    .select("+approvalCode +approvalCodeExpiresAt");
+  if (
+    !order ||
+    order.approvalStatus !== "awaiting_customer" ||
+    !order.approvalCodeExpiresAt ||
+    order.approvalCodeExpiresAt > new Date()
+  ) {
+    return order;
+  }
+
+  return Order.findOneAndUpdate(
+    {
+      _id: orderId,
+      receiptTokenHash,
+      approvalStatus: "awaiting_customer",
+      approvalCodeExpiresAt: { $lte: new Date() },
+    },
+    {
+      $set: { approvalStatus: "expired" },
+      $unset: { approvalCode: 1, approvalCodeExpiresAt: 1 },
+    },
+    { returnDocument: "after" },
+  ).select("+approvalCode +approvalCodeExpiresAt");
+}
+
+const APPROVAL_CODE_TTL_MS = 5 * 60 * 1000;
+const MAX_APPROVAL_CODE_ATTEMPTS = 5;
+
+export async function decideOrderApproval(orderId: string, decision: "accept" | "reject") {
+  const now = new Date();
+  if (decision === "reject") {
+    return Order.findOneAndUpdate(
+      { _id: orderId, approvalStatus: "awaiting_staff" },
+      {
+        $set: { approvalStatus: "rejected" },
+        $unset: { approvalCode: 1, approvalCodeExpiresAt: 1 },
+      },
+      { returnDocument: "after", runValidators: true },
+    );
+  }
+
+  const approvalCode = String(randomInt(100_000, 1_000_000));
+  return Order.findOneAndUpdate(
+    { _id: orderId, approvalStatus: { $in: ["awaiting_staff", "expired"] } },
+    {
+      $set: {
+        approvalStatus: "awaiting_customer",
+        approvalCode,
+        approvalCodeExpiresAt: new Date(now.getTime() + APPROVAL_CODE_TTL_MS),
+        approvalCodeAttempts: 0,
+      },
+    },
+    { returnDocument: "after", runValidators: true },
   );
+}
+
+export async function confirmOrderApproval(
+  orderId: string,
+  receiptToken: string,
+  code: string,
+) {
+  const receiptTokenHash = createHash("sha256").update(receiptToken).digest("hex");
+  const order = await Order.findOne({ _id: orderId, receiptTokenHash })
+    .select("+approvalCode +approvalCodeExpiresAt +approvalCodeAttempts");
+  if (!order) throw new HttpError(404, "Order was not found");
+  if (order.approvalStatus !== "awaiting_customer") {
+    throw new HttpError(409, "This order is not waiting for customer confirmation");
+  }
+
+  const now = new Date();
+  if (!order.approvalCodeExpiresAt || order.approvalCodeExpiresAt <= now) {
+    await Order.updateOne(
+      { _id: orderId, approvalStatus: "awaiting_customer" },
+      {
+        $set: { approvalStatus: "expired" },
+        $unset: { approvalCode: 1, approvalCodeExpiresAt: 1 },
+      },
+    );
+    throw new HttpError(410, "The confirmation code has expired. Ask staff to accept the order again.");
+  }
+
+  if ((order.approvalCodeAttempts ?? 0) >= MAX_APPROVAL_CODE_ATTEMPTS) {
+    throw new HttpError(429, "Too many incorrect codes. Ask staff to accept the order again.");
+  }
+
+  if (order.approvalCode !== code) {
+    const attempts = (order.approvalCodeAttempts ?? 0) + 1;
+    await Order.updateOne(
+      {
+        _id: orderId,
+        approvalStatus: "awaiting_customer",
+        approvalCodeAttempts: order.approvalCodeAttempts ?? 0,
+      },
+      {
+        ...(attempts >= MAX_APPROVAL_CODE_ATTEMPTS
+          ? {
+              $set: { approvalStatus: "expired", approvalCodeAttempts: attempts },
+              $unset: { approvalCode: 1, approvalCodeExpiresAt: 1 },
+            }
+          : { $inc: { approvalCodeAttempts: 1 } }),
+      },
+    );
+    throw new HttpError(
+      attempts >= MAX_APPROVAL_CODE_ATTEMPTS ? 429 : 400,
+      attempts >= MAX_APPROVAL_CODE_ATTEMPTS
+        ? "Too many incorrect codes. Ask staff to accept the order again."
+        : "The confirmation code is incorrect",
+    );
+  }
+
+  const confirmedOrder = await Order.findOneAndUpdate(
+    {
+      _id: orderId,
+      receiptTokenHash,
+      approvalStatus: "awaiting_customer",
+      approvalCode: code,
+      approvalCodeExpiresAt: { $gt: now },
+      approvalCodeAttempts: { $lt: MAX_APPROVAL_CODE_ATTEMPTS },
+    },
+    {
+      $set: { approvalStatus: "released" },
+      $unset: { approvalCode: 1, approvalCodeExpiresAt: 1 },
+    },
+    { returnDocument: "after", runValidators: true },
+  );
+  if (!confirmedOrder) throw new HttpError(409, "The order changed. Refresh and try again.");
+  return confirmedOrder;
 }
 
 export async function listOrders(options: {
@@ -101,13 +228,19 @@ export async function listOrders(options: {
   return Order.find(filter)
     .sort({ createdAt: -1 })
     .limit(options.limit)
-    .select("tableId items total status createdAt updatedAt");
+    .select("+approvalStatus")
 }
 
 export async function updateOrderStatus(orderId: string, status: string) {
-  return Order.findByIdAndUpdate(
-    orderId,
+  return Order.findOneAndUpdate(
+    {
+      _id: orderId,
+      $or: [
+        { approvalStatus: "released" },
+        { approvalStatus: { $exists: false } },
+      ],
+    },
     { status },
-    { new: true, runValidators: true },
-  ).select("tableId items total status createdAt updatedAt");
+    { returnDocument: "after", runValidators: true },
+  )
 }

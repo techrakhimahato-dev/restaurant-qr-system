@@ -4,6 +4,7 @@ import healthRouter from "./routes/health.ts";
 import menuRouter from "./routes/menu.ts";
 import ordersRouter from "./routes/orders.ts";
 import tablesRouter from "./routes/tables.ts";
+import staffRouter from "./routes/staff.ts";
 import { errorHandler } from "./middleware/errorHandler.ts";
 
 const app = express();
@@ -29,6 +30,7 @@ app.use("/api/health", healthRouter);
 app.use("/api", menuRouter);
 app.use("/api/tables", tablesRouter);
 app.use("/api/orders", ordersRouter);
+app.use("/api/staff", staffRouter);
 
 app.use((_request, response) => response.status(404).json({ error: "Route was not found" }));
 app.use(errorHandler);

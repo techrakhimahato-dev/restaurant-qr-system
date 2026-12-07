@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { HttpError } from "../src/lib/errors.ts";
 import {
   validateCreateOrder,
+  validateOrderApprovalDecision,
+  validateOrderConfirmation,
   validateOrderStatus,
   validateTableId,
 } from "../src/validation/orders.ts";
@@ -13,9 +16,26 @@ import { Category } from "../src/models/Category.ts";
 import { MenuItem } from "../src/models/MenuItem.ts";
 import { Order } from "../src/models/Order.ts";
 import { RestaurantTable } from "../src/models/RestaurantTable.ts";
-import { createOrder } from "../src/services/orders.ts";
+import {
+  confirmOrderApproval,
+  createOrder,
+  decideOrderApproval,
+  getOrderById,
+} from "../src/services/orders.ts";
 import { formatMongoConnectionError } from "../src/config/mongoDiagnostics.ts";
+import { createStaffSocketToken, verifyStaffSocketToken } from "../src/lib/staffSocketToken.ts";
 import app from "../src/app.ts";
+
+test("staff socket tokens are signed, scoped, and expire", () => {
+  const key = "a-long-test-staff-api-key-for-sockets";
+  const now = Date.parse("2026-12-07T00:00:00.000Z");
+  const token = createStaffSocketToken(key, now);
+
+  assert.equal(verifyStaffSocketToken(token, key, now), true);
+  assert.equal(verifyStaffSocketToken(token, "a-different-test-key-that-is-long-enough"), false);
+  assert.equal(verifyStaffSocketToken(`${token}x`, key, now), false);
+  assert.equal(verifyStaffSocketToken(token, key, now + 5 * 60 * 1000), false);
+});
 
 test("POST /api/orders rejects an empty body", async () => {
   const server = app.listen(0);
@@ -310,7 +330,7 @@ test("GET /api/orders returns recent orders with a valid staff token", async () 
 
 test("PATCH /api/orders/:orderId/status updates status for staff", async () => {
   const previousKey = process.env.STAFF_API_KEY;
-  const savedFindByIdAndUpdate = Order.findByIdAndUpdate;
+  const savedFindOneAndUpdate = Order.findOneAndUpdate;
   const staffKey = "t".repeat(32);
   const updatedOrder = {
     _id: expectedOrderId,
@@ -330,9 +350,7 @@ test("PATCH /api/orders/:orderId/status updates status for staff", async () => {
     updatedAt: new Date(),
   };
   process.env.STAFF_API_KEY = staffKey;
-  Order.findByIdAndUpdate = (() => ({
-    select: async () => updatedOrder,
-  })) as never;
+  Order.findOneAndUpdate = (() => Promise.resolve(updatedOrder)) as never;
 
   try {
     const payload = await withAppServer(async (baseUrl) => {
@@ -353,7 +371,7 @@ test("PATCH /api/orders/:orderId/status updates status for staff", async () => {
     assert.equal(payload.order.id, expectedOrderId.toString());
     assert.equal(payload.order.status, "preparing");
   } finally {
-    Order.findByIdAndUpdate = savedFindByIdAndUpdate;
+    Order.findOneAndUpdate = savedFindOneAndUpdate;
     if (previousKey === undefined) delete process.env.STAFF_API_KEY;
     else process.env.STAFF_API_KEY = previousKey;
   }
@@ -495,6 +513,102 @@ test("accepts only defined order states", () => {
   assert.throws(() => validateOrderStatus("paid"), HttpError);
 });
 
+test("validates staff approval decisions and six-digit customer codes", () => {
+  assert.equal(validateOrderApprovalDecision({ decision: "accept" }), "accept");
+  assert.equal(validateOrderApprovalDecision({ decision: "reject" }), "reject");
+  assert.throws(() => validateOrderApprovalDecision({ decision: "maybe" }), HttpError);
+  assert.throws(() => validateOrderApprovalDecision({ decision: "accept", extra: true }), HttpError);
+  assert.equal(validateOrderConfirmation({ code: "004219" }), "004219");
+  assert.throws(() => validateOrderConfirmation({ code: 4219 }), HttpError);
+  assert.throws(() => validateOrderConfirmation({ code: "42" }), HttpError);
+});
+
+test("staff acceptance creates a short-lived six-digit code", async () => {
+  const savedFindOneAndUpdate = Order.findOneAndUpdate;
+  let update: Record<string, any> | undefined;
+  Order.findOneAndUpdate = ((filter: unknown, value: Record<string, any>) => {
+    update = { filter, value };
+    return Promise.resolve({ approvalStatus: value.$set.approvalStatus });
+  }) as never;
+
+  const startedAt = Date.now();
+  try {
+    const result = await decideOrderApproval(expectedOrderId.toString(), "accept");
+    const expiresAt = update?.value.$set.approvalCodeExpiresAt as Date;
+    assert.equal(result?.approvalStatus, "awaiting_customer");
+    assert.match(update?.value.$set.approvalCode, /^\d{6}$/);
+    assert.ok(expiresAt.getTime() >= startedAt + 4 * 60_000);
+    assert.ok(expiresAt.getTime() <= Date.now() + 5 * 60_000);
+  } finally {
+    Order.findOneAndUpdate = savedFindOneAndUpdate;
+  }
+});
+
+test("customer confirmation consumes the code and releases the order", async () => {
+  const savedFindOne = Order.findOne;
+  const savedFindOneAndUpdate = Order.findOneAndUpdate;
+  const receiptToken = "r".repeat(64);
+  const pendingOrder = {
+    approvalStatus: "awaiting_customer",
+    approvalCode: "004219",
+    approvalCodeExpiresAt: new Date(Date.now() + 60_000),
+    approvalCodeAttempts: 0,
+  };
+  let releaseFilter: Record<string, any> | undefined;
+  let releaseUpdate: Record<string, any> | undefined;
+  Order.findOne = (() => ({
+    select: async () => pendingOrder,
+  })) as never;
+  Order.findOneAndUpdate = ((filter: Record<string, any>, update: Record<string, any>) => {
+    releaseFilter = filter;
+    releaseUpdate = update;
+    return Promise.resolve({ approvalStatus: "released" });
+  }) as never;
+
+  try {
+    const result = await confirmOrderApproval(
+      expectedOrderId.toString(),
+      receiptToken,
+      "004219",
+    );
+    assert.equal(result?.approvalStatus, "released");
+    assert.equal(releaseFilter?.approvalCode, "004219");
+    assert.equal(releaseFilter?.receiptTokenHash, createHash("sha256").update(receiptToken).digest("hex"));
+    assert.equal(releaseUpdate?.$set.approvalStatus, "released");
+    assert.ok(releaseUpdate?.$unset.approvalCode);
+    assert.ok(releaseUpdate?.$unset.approvalCodeExpiresAt);
+  } finally {
+    Order.findOne = savedFindOne;
+    Order.findOneAndUpdate = savedFindOneAndUpdate;
+  }
+});
+
+test("customer order lookup expires an elapsed confirmation code", async () => {
+  const savedFindOne = Order.findOne;
+  const savedFindOneAndUpdate = Order.findOneAndUpdate;
+  const oldOrder = {
+    approvalStatus: "awaiting_customer",
+    approvalCode: "004219",
+    approvalCodeExpiresAt: new Date(Date.now() - 1000),
+  };
+  let expiryUpdate: Record<string, any> | undefined;
+  Order.findOne = (() => ({ select: async () => oldOrder })) as never;
+  Order.findOneAndUpdate = ((_filter: unknown, update: Record<string, any>) => {
+    expiryUpdate = update;
+    return { select: async () => ({ approvalStatus: "expired" }) };
+  }) as never;
+
+  try {
+    const result = await getOrderById(expectedOrderId.toString(), "r".repeat(64));
+    assert.equal(result?.approvalStatus, "expired");
+    assert.equal(expiryUpdate?.$set.approvalStatus, "expired");
+    assert.ok(expiryUpdate?.$unset.approvalCode);
+  } finally {
+    Order.findOne = savedFindOne;
+    Order.findOneAndUpdate = savedFindOneAndUpdate;
+  }
+});
+
 test("keeps staff routes disabled without a configured key", () => {
   const previous = process.env.STAFF_API_KEY;
   delete process.env.STAFF_API_KEY;
@@ -526,6 +640,29 @@ test("GET /api/orders rejects requests without a staff token", async () => {
     if (previousKey === undefined) delete process.env.STAFF_API_KEY;
     else process.env.STAFF_API_KEY = previousKey;
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("GET /api/staff/socket-token requires the staff key and returns a verifiable token", async () => {
+  const previousKey = process.env.STAFF_API_KEY;
+  const staffKey = "s".repeat(32);
+  process.env.STAFF_API_KEY = staffKey;
+
+  try {
+    await withAppServer(async (baseUrl) => {
+      const denied = await fetch(`${baseUrl}/api/staff/socket-token`);
+      assert.equal(denied.status, 401);
+
+      const response = await fetch(`${baseUrl}/api/staff/socket-token`, {
+        headers: { Authorization: `Bearer ${staffKey}` },
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { token: string };
+      assert.equal(verifyStaffSocketToken(body.token, staffKey), true);
+    });
+  } finally {
+    if (previousKey === undefined) delete process.env.STAFF_API_KEY;
+    else process.env.STAFF_API_KEY = previousKey;
   }
 });
 

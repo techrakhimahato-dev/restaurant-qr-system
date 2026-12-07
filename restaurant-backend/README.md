@@ -65,4 +65,8 @@ The customer table page calls this API at `http://localhost:4000/api` by default
 
 ## Data model and protection notes
 
-`Category`, `MenuItem`, and `RestaurantTable` are separate MongoDB collections. `Order` stores `OrderItem` subdocuments with the purchased item name and unit price, so later menu edits do not change historical receipts. MongoDB writes each order and all its items as one document. Public order lookup is by MongoDB ObjectId; add customer identity or a separate receipt token before exposing order lookup in a public deployment. The staff API key is a transitional shared secret; add proper staff accounts, authorization, rate limits, and secret rotation before production use. Payments and Socket.IO are not implemented.
+`Category`, `MenuItem`, and `RestaurantTable` are separate MongoDB collections. `Order` stores `OrderItem` subdocuments with the purchased item name and unit price, so later menu edits do not change historical receipts. MongoDB writes each order and all its items as one document. Public order lookup uses a receipt token. The staff API key is a transitional shared secret; add proper staff accounts, authorization, rate limits, and secret rotation before production use. Payments are not implemented.
+
+## Live staff order updates
+
+The API serves Socket.IO on the same host and port as Express. The frontend's staff-only `/api/staff/socket-token` route checks the signed-in staff session, then requests a five-minute socket token from `GET /api/staff/socket-token` using the server-side `STAFF_API_KEY`. Socket clients must present this signed token to connect. The server sends the `orders:changed` event after an order is created or its approval, confirmation, or kitchen status changes. The event contains no order details; the dashboard reloads those through its existing staff-authenticated REST route. The dashboard keeps its 15-second refresh as a fallback if the socket is unavailable.

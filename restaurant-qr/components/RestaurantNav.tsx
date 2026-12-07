@@ -15,16 +15,21 @@ export default function RestaurantNav({ tableName, cartCount }: RestaurantNavPro
       </a>
 
       <nav className="primary-nav" aria-label="Main navigation">
+        <a href="#top">Home</a>
         <a href="#menu">Menu</a>
+        <a href="#categories">Categories</a>
+      </nav>
+
+      <div className="header-actions">
+        <p className="table-badge">
+          <span className="table-badge-dot" aria-hidden="true" />
+          {tableName}
+        </p>
         <a className="nav-order-link" href="#your-order">
           Your order <span className="nav-cart-count">{cartCount}</span>
         </a>
-      </nav>
-
-      <p className="table-badge">
-        <span className="table-badge-dot" aria-hidden="true" />
-        {tableName}
-      </p>
+        <a className="header-order-button" href="#menu">Order now</a>
+      </div>
     </header>
   );
 }
