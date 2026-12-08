@@ -20,6 +20,7 @@ export default async function Page() {
         <nav className="staff-navigation" aria-label="Staff navigation">
           <Link className="staff-nav-current" href="/staff">Orders</Link>
           <Link href="/staff/menu">Menu management</Link>
+          <Link href="/staff/qr-codes">Table QR codes</Link>
         </nav>
         <form action="/api/logout" method="POST">
           <button className="staff-logout" type="submit">Log out</button>
