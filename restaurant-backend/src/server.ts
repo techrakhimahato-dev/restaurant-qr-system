@@ -4,7 +4,7 @@ import { formatMongoConnectionError } from "./config/mongoDiagnostics.ts";
 import { setServers } from "node:dns";
 import { createServer } from "node:http";
 import { Server as SocketServer } from "socket.io";
-import { verifyStaffSocketToken } from "./lib/staffSocketToken.ts";
+import { getStaffSocketTenant, staffSocketRoom } from "./lib/staffSocketToken.ts";
 
 // Resolve .env beside the backend package, even when the command is launched elsewhere.
 dotenv.config({
@@ -41,14 +41,16 @@ try {
     cors: { origin: allowedOrigins, methods: ["GET", "POST"] },
   });
   io.use((socket, next) => {
-    if (!verifyStaffSocketToken(socket.handshake.auth?.token, process.env.STAFF_API_KEY)) {
+    const tenantSlug = getStaffSocketTenant(socket.handshake.auth?.token, process.env.STAFF_API_KEY);
+    if (!tenantSlug) {
       next(new Error("Unauthorized staff socket"));
       return;
     }
+    socket.data.restaurantSlug = tenantSlug;
     next();
   });
   io.on("connection", (socket) => {
-    socket.join("staff");
+    socket.join(staffSocketRoom(socket.data.restaurantSlug as string));
   });
   app.set("staffSocket", io);
 

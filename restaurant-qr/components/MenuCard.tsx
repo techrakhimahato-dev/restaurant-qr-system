@@ -1,3 +1,8 @@
+"use client";
+
+import { useState } from "react";
+import Image from "next/image";
+import { Plus, Utensils } from "lucide-react";
 import type { MenuItem } from "@/types/menu";
 
 type MenuCardProps = {
@@ -10,48 +15,54 @@ function getCategoryName(category: MenuItem["category"]): string {
   return category?.name ?? "From our kitchen";
 }
 
-function getFoodIllustration(item: MenuItem): string {
-  const words = `${item.name} ${getCategoryName(item.category)}`.toLowerCase();
-  if (/momo|dumpling/.test(words)) return "🥟";
-  if (/drink|tea|coffee|juice|lassi/.test(words)) return "🥤";
-  if (/dessert|cake|sweet|ice cream/.test(words)) return "🍰";
-  if (/noodle|chowmein|laphing|soup/.test(words)) return "🍜";
-  if (/rice|biryani/.test(words)) return "🍛";
-  return "🍽️";
-}
-
 export default function MenuCard({ item, onAddToCart }: MenuCardProps) {
-  const categoryClass = getCategoryName(item.category)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+  const [imageFailed, setImageFailed] = useState(false);
+  const [justAdded, setJustAdded] = useState(false);
+  const image = item.imageUrl || null;
+
+  function addItem() {
+    onAddToCart(item);
+    setJustAdded(true);
+    window.setTimeout(() => setJustAdded(false), 900);
+  }
 
   return (
     <article className="menu-card">
-      <div className={`menu-card-art menu-card-art--${categoryClass}`} aria-hidden="true">
-        <span className="menu-card-art-plate" />
-        <span className="menu-card-art-icon">{getFoodIllustration(item)}</span>
+      <div className="menu-card-art">
+        {image && !imageFailed ? (
+          <Image
+            className="menu-card-photo"
+            src={image}
+            alt={`${item.name} food photo`}
+            fill
+            sizes="(max-width: 700px) 48vw, (max-width: 1100px) 32vw, 24vw"
+            unoptimized
+            onError={() => setImageFailed(true)}
+          />
+        ) : (
+          <div className="menu-card-photo-fallback" aria-label={`${item.name} photo unavailable`}>
+            <Utensils size={29} strokeWidth={1.25} aria-hidden="true" />
+          </div>
+        )}
         <span className="menu-category-label">{getCategoryName(item.category)}</span>
       </div>
 
       <div className="menu-card-copy">
         <h3 className="menu-card-title">{item.name}</h3>
-        {item.description ? (
-          <p className="menu-card-description">{item.description}</p>
-        ) : (
-          <p className="menu-card-description menu-card-description-muted">Prepared fresh to order</p>
-        )}
+        <p className={item.description ? "menu-card-description" : "menu-card-description menu-card-description-muted"}>
+          {item.description || "Prepared fresh to order"}
+        </p>
       </div>
 
       <div className="menu-card-footer">
         <p className="menu-price">Rs {item.price}</p>
         <button
           type="button"
-          className="add-to-order-button"
-          onClick={() => onAddToCart(item)}
+          className={`add-to-order-button${justAdded ? " is-added" : ""}`}
+          onClick={addItem}
           aria-label={`Add ${item.name} to your order`}
         >
-          <span className="add-button-plus" aria-hidden="true">+</span>
+          {justAdded ? <span aria-hidden="true">✓</span> : <Plus size={19} strokeWidth={2} aria-hidden="true" />}
         </button>
       </div>
     </article>

@@ -9,14 +9,14 @@ type CartProps = {
   checkoutError: string | null;
   orderId: string | null;
   orderStatus: string | null;
+  paymentStatus: string | null;
   approvalStatus: string | null;
-  confirmationCode: string | null;
-  codeInput: string;
-  isConfirming: boolean;
-  onCodeInput: (value: string) => void;
-  onConfirmCode: () => void;
   onRefreshStatus: () => void;
   isRefreshingStatus: boolean;
+  paymentMethod: "cash" | "khalti" | "esewa";
+  orderPaymentMethod: "cash" | "khalti" | "esewa";
+  onPaymentMethodChange: (method: "cash" | "khalti" | "esewa") => void;
+  paymentOptions: { khalti: boolean; esewa: boolean };
 };
 
 export default function Cart({
@@ -28,14 +28,14 @@ export default function Cart({
   checkoutError,
   orderId,
   orderStatus,
+  paymentStatus,
   approvalStatus,
-  confirmationCode,
-  codeInput,
-  isConfirming,
-  onCodeInput,
-  onConfirmCode,
   onRefreshStatus,
   isRefreshingStatus,
+  paymentMethod,
+  orderPaymentMethod,
+  onPaymentMethodChange,
+  paymentOptions,
 }: CartProps) {
   const itemCount = cart.reduce((sum, item) => sum + (item.quantity ?? 1), 0);
   const total = cart.reduce((sum, item) => sum + item.price * (item.quantity ?? 1), 0);
@@ -57,32 +57,21 @@ export default function Cart({
             <strong>Order received</strong>
             <p>Keep this order ID: <span className="order-id">{orderId}</span></p>
             {orderStatus && <p>Current status: {orderStatus}</p>}
+            <div className="order-payment-summary">
+              <span className="order-payment-label">PAYMENT</span>
+              <strong>{orderPaymentMethod === "cash" ? "Cash at your table" : `Online · ${orderPaymentMethod === "khalti" ? "Khalti" : "eSewa"}`}</strong>
+              <span className={`order-payment-status ${paymentStatus === "paid" ? "is-paid" : ""}`}>
+                {paymentStatus === "paid" ? "Payment received" : orderPaymentMethod === "cash" ? "Due after your meal" : "Payment pending"}
+              </span>
+            </div>
             {approvalStatus === "awaiting_staff" && (
-              <p>Your order is waiting for staff approval. It has not reached the kitchen yet.</p>
+              <p>Your order is waiting for staff to review it. Once accepted, it goes straight to the kitchen.</p>
             )}
-            {approvalStatus === "awaiting_customer" && confirmationCode && (
-              <div className="confirmation-code-panel">
-                <p>Staff accepted your order. Enter this one-time code to send it to the kitchen:</p>
-                <strong className="confirmation-code">{confirmationCode}</strong>
-                <label htmlFor="order-confirmation-code">One-time code</label>
-                <input
-                  id="order-confirmation-code"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  value={codeInput}
-                  onChange={(event) => onCodeInput(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                />
-                <button type="button" onClick={onConfirmCode} disabled={isConfirming || codeInput.length !== 6}>
-                  {isConfirming ? "Confirming…" : "Confirm and send to kitchen"}
-                </button>
-                <small>This code expires after five minutes and can be used once.</small>
-              </div>
+            {(approvalStatus === "awaiting_customer" || approvalStatus === "expired") && (
+              <p>Your order is waiting for staff to review it.</p>
             )}
             {approvalStatus === "released" && <p>Your order is confirmed and has been sent to the kitchen.</p>}
             {approvalStatus === "rejected" && <p>Staff could not accept this order. Please ask a team member for help.</p>}
-            {approvalStatus === "expired" && <p>The code expired or had too many incorrect attempts. Please ask staff to accept the order again.</p>}
             <button className="order-status-refresh" type="button" onClick={onRefreshStatus} disabled={isRefreshingStatus}>
               {isRefreshingStatus ? "Checking status…" : "Refresh order status"}
             </button>
@@ -114,21 +103,41 @@ export default function Cart({
                     <span aria-live="polite">{quantity}</span>
                     <button type="button" onClick={() => onAdd(item)} disabled={quantity >= 99} aria-label={`Add one ${item.name}`}>+</button>
                   </div>
+                  <strong className="cart-item-total">Rs {item.price * quantity}</strong>
                 </li>
               );
             })}
           </ul>
 
           <div className="cart-total-row">
-            <div><span>Estimated total</span><small>Confirmed when your order is saved</small></div>
+            <div><span>Subtotal</span><small>Confirmed when your order is saved</small></div>
             <strong>Rs {total}</strong>
           </div>
 
+          <fieldset className="payment-choice-group">
+            <legend>Choose how to pay</legend>
+            <label className={paymentMethod === "cash" ? "payment-choice selected" : "payment-choice"}>
+              <input type="radio" name="payment-method" value="cash" checked={paymentMethod === "cash"} onChange={() => onPaymentMethodChange("cash")} />
+              <span><strong>Cash at table</strong><small>Pay after your meal</small></span>
+              <span className="payment-choice-mark">Rs</span>
+            </label>
+            {paymentOptions.khalti && <label className={paymentMethod === "khalti" ? "payment-choice selected" : "payment-choice"}>
+              <input type="radio" name="payment-method" value="khalti" checked={paymentMethod === "khalti"} onChange={() => onPaymentMethodChange("khalti")} />
+              <span><strong>Khalti</strong><small>Wallet, banking & cards</small></span>
+              <span className="payment-choice-brand khalti-brand">K</span>
+            </label>}
+            {paymentOptions.esewa && <label className={paymentMethod === "esewa" ? "payment-choice selected" : "payment-choice"}>
+              <input type="radio" name="payment-method" value="esewa" checked={paymentMethod === "esewa"} onChange={() => onPaymentMethodChange("esewa")} />
+              <span><strong>eSewa</strong><small>Pay securely with eSewa</small></span>
+              <span className="payment-choice-brand esewa-brand">eS</span>
+            </label>}
+          </fieldset>
+
           <button className="checkout-button" type="button" onClick={onSubmit} disabled={isSubmitting || cart.length === 0}>
-            {isSubmitting ? "Sending your order…" : "Place order"}
+            {isSubmitting ? (paymentMethod === "cash" ? "Sending your order…" : "Opening secure payment…") : (paymentMethod === "cash" ? "Place order" : `Pay with ${paymentMethod === "khalti" ? "Khalti" : "eSewa"}`)}
             {!isSubmitting && <span aria-hidden="true">→</span>}
           </button>
-          <p className="checkout-note">No payment is collected on this screen.</p>
+          <p className="checkout-note">{paymentMethod === "cash" ? "Pay cash at your table after your meal." : "You’ll continue to the provider’s secure checkout."}</p>
         </>
       )}
     </section>

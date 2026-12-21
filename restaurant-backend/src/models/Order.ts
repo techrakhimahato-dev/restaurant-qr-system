@@ -1,10 +1,12 @@
-import mongoose, { Schema } from "mongoose";
+import { Schema } from "mongoose";
 import type { Types } from "mongoose";
 import { OrderItemSchema, type OrderItemSnapshot } from "./OrderItem.ts";
+import { tenantModel } from "../tenancy/model.ts";
 
 export const orderStatuses = ["pending", "preparing", "ready", "completed", "cancelled"] as const;
-export const paymentStatuses = ["paid", "unpaid", "pending", "refunded"] as const;
-export const approvalStatuses = ["awaiting_staff", "awaiting_customer", "released", "rejected", "expired"] as const;
+export const paymentStatuses = ["paid", "unpaid", "pending", "failed", "refunded"] as const;
+export const approvalStatuses = ["awaiting_payment", "awaiting_staff", "awaiting_customer", "released", "rejected", "expired"] as const;
+export const paymentMethods = ["cash", "khalti", "esewa"] as const;
 export type OrderStatus = (typeof orderStatuses)[number];
 export type PaymentStatus = (typeof paymentStatuses)[number];
 export type ApprovalStatus = (typeof approvalStatuses)[number];
@@ -15,10 +17,13 @@ const orderSchema = new Schema(
     tableId: { type: String, required: true, index: true },
     items: { type: [OrderItemSchema], required: true, validate: [(items: unknown[]) => items.length > 0, "Order must contain at least one item"] },
     total: { type: Number, required: true, min: 0 },
+    paymentMethod: { type: String, enum: paymentMethods, default: "cash", required: true },
+    paymentReference: { type: String, select: false },
+    paymentTransactionId: { type: String },
     status: { type: String, enum: orderStatuses, default: "pending", index: true },
-    // Existing orders without this field remain visible to the kitchen. New orders
-    // explicitly start at awaiting_staff in createOrder().
+    // Cash orders await staff review; online orders wait for gateway verification first.
     approvalStatus: { type: String, enum: approvalStatuses, default: "released", index: true },
+    // Legacy fields are only retained so staff decisions can clear values on old orders.
     approvalCode: { type: String, select: false },
     approvalCodeExpiresAt: { type: Date, select: false },
     approvalCodeAttempts: { type: Number, default: 0, select: false },
@@ -38,7 +43,7 @@ orderSchema.add({ paymentStatus: { type: PaymentStatusSchema, default: () => ({}
 
 orderSchema.index({ createdAt: -1 });
 
-export const Order = mongoose.models.Order ?? mongoose.model("Order", orderSchema);
+export const Order = tenantModel("Order", orderSchema);
 export type OrderDocumentShape = {
   _id: Types.ObjectId;
   tableId: string;
@@ -52,5 +57,6 @@ export type OrderDocumentShape = {
   paymentStatus: {
     status: PaymentStatus;
   };
+  paymentMethod: (typeof paymentMethods)[number];
   createdAt: Date;
 };

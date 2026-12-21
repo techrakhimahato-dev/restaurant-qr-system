@@ -1,9 +1,9 @@
-import { getStaffSession } from "../../../lib/session";
+import { getVerifiedStaffSession } from "../../../lib/session";
 
 export async function GET(request: Request) {
-  const session = await getStaffSession();
+  const session = await getVerifiedStaffSession();
 
-  if (!session.isLoggedIn) {
+  if (!session || !session.isLoggedIn || !session.staff?.id) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -24,6 +24,7 @@ export async function GET(request: Request) {
   const backendResponse = await fetch(backendUrl, {
     headers: {
       Authorization: `Bearer ${staffApiKey}`,
+      "X-Restaurant-Slug": session.staff.restaurantSlug,
     },
     cache: "no-store",
   });

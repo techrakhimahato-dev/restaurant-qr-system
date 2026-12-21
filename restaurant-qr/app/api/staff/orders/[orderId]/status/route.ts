@@ -1,12 +1,12 @@
-import { getStaffSession } from "../../../../../lib/session";
+import { getVerifiedStaffSession } from "../../../../../lib/session";
 
 type RouteContext = {
   params: Promise<{ orderId: string }>;
 };
 
 export async function PATCH(request: Request, { params }: RouteContext) {
-  const session = await getStaffSession();
-  if (!session.isLoggedIn) {
+  const session = await getVerifiedStaffSession();
+  if (!session || !session.isLoggedIn || !session.staff?.id) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -37,6 +37,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
         method: "PATCH",
         headers: {
           Authorization: `Bearer ${staffApiKey}`,
+          "X-Restaurant-Slug": session.staff.restaurantSlug,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(body),

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHash } from "node:crypto";
 import { HttpError } from "../src/lib/errors.ts";
 import {
   validateCreateOrder,
   validateOrderApprovalDecision,
-  validateOrderConfirmation,
   validateOrderStatus,
   validateTableId,
+  validateMarkPaymentBody,
+  validateReportDate,
 } from "../src/validation/orders.ts";
 import { requireStaffKey } from "../src/middleware/staffAuth.ts";
 import healthRouter from "../src/routes/health.ts";
@@ -17,14 +17,28 @@ import { MenuItem } from "../src/models/MenuItem.ts";
 import { Order } from "../src/models/Order.ts";
 import { RestaurantTable } from "../src/models/RestaurantTable.ts";
 import {
-  confirmOrderApproval,
   createOrder,
   decideOrderApproval,
-  getOrderById,
+  markOrderPaymentPaid,
 } from "../src/services/orders.ts";
 import { formatMongoConnectionError } from "../src/config/mongoDiagnostics.ts";
 import { createStaffSocketToken, verifyStaffSocketToken } from "../src/lib/staffSocketToken.ts";
 import app from "../src/app.ts";
+import { Tenant } from "../src/models/Tenant.ts";
+
+// Unit HTTP tests exercise the default model connection without starting MongoDB.
+const unitTenant = {
+  _id: new mongoose.Types.ObjectId(),
+  slug: "himalayan",
+  name: "Himalayan Restaurant",
+  tagline: "Freshly prepared. Traditionally inspired.",
+  databaseName: "unit-test",
+  adminEmail: "admin@example.com",
+  frontendOrigin: "http://localhost:3000",
+  isActive: true,
+};
+mongoose.connection.useDb = (() => mongoose.connection) as never;
+Tenant.findOne = (() => ({ select() { return this; }, lean: async () => unitTenant })) as never;
 
 test("staff socket tokens are signed, scoped, and expire", () => {
   const key = "a-long-test-staff-api-key-for-sockets";
@@ -81,9 +95,13 @@ test("POST /api/orders returns an order ID for a valid order", async () => {
     })) as never;
 
     MenuItem.find = (() => ({
-      select: async () => [
-        { _id: menuObjectId, name: "Chicken Momo", price: 180 },
-      ],
+      select() {
+        return {
+          populate: async () => [
+            { _id: menuObjectId, name: "Chicken Momo", price: 180, category: { name: "Momo" } },
+          ],
+        };
+      },
     })) as never;
 
     Order.create = (async (order: Record<string, unknown>) => {
@@ -117,6 +135,7 @@ test("POST /api/orders returns an order ID for a valid order", async () => {
     const payload = await response.json();
     assert.equal(payload.order.id, expectedOrderId.toString());
     assert.equal(typeof payload.receiptToken, "string");
+    assert.equal(payload.order.items[0].categoryName, "Momo");
     assert.equal(payload.receiptToken.length, 64);
     assert.equal(typeof savedOrderData?.receiptTokenHash, "string");
     assert.equal((savedOrderData?.receiptTokenHash as string).length, 64);
@@ -150,9 +169,7 @@ test("GET /api/orders/:orderId returns an order", async () => {
       updatedAt: new Date(),
     };
 
-    Order.findOne = (() => ({
-      select: async () => fakeOrder,
-    })) as never;
+    Order.findOne = (() => ({ select: async () => fakeOrder })) as never;
 
     const address = server.address();
     if (!address || typeof address === "string") {
@@ -177,8 +194,44 @@ test("GET /api/orders/:orderId returns an order", async () => {
     const payload = await response.json();
     assert.equal(payload.order.id, expectedOrderId.toString());
     assert.equal(payload.order.total, 360);
+    assert.equal("confirmationCode" in payload.order, false);
   } finally {
     Order.findOne = savedFindOne;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("customer confirmation endpoint has been removed", async () => {
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Could not get the test server address");
+    }
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/orders/${expectedOrderId}/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "123456" }),
+      },
+    );
+    assert.equal(response.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("restaurant registration rejects incomplete applications before provisioning", async () => {
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Could not get the test server address");
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/platform/applications`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restaurantName: "New Restaurant" }),
+    });
+    assert.equal(response.status, 400);
+  } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -305,6 +358,9 @@ test("GET /api/orders returns recent orders with a valid staff token", async () 
     limit() {
       return this;
     },
+    populate() {
+      return this;
+    },
     select: async () => [fakeOrder],
   })) as never;
 
@@ -389,11 +445,20 @@ test("accepts valid order lines and merges duplicate menu item IDs", () => {
 
   assert.deepEqual(result, {
     tableId: "table-1",
+    paymentMethod: "cash",
     items: [
       { menuItemId: firstId, quantity: 3 },
       { menuItemId: secondId, quantity: 4 },
     ],
   });
+  assert.throws(
+    () => validateCreateOrder({
+      tableId: "1",
+      paymentMethod: "Khalti",
+      items: [{ menuItemId: firstId, quantity: 1 }],
+    }),
+    HttpError,
+  );
 });
 
 test("calculates the order total from database menu prices", async () => {
@@ -410,9 +475,13 @@ test("calculates the order total from database menu prices", async () => {
     select: async () => ({ _id: tableObjectId, tableId: "1" }),
   })) as never;
   MenuItem.find = (() => ({
-    select: async () => [
-      { _id: menuObjectId, name: "Chicken Momo", price: 180 },
-    ],
+    select() {
+      return {
+        populate: async () => [
+          { _id: menuObjectId, name: "Chicken Momo", price: 180, category: { name: "Momo" } },
+        ],
+      };
+    },
   })) as never;
   Order.create = (async (order: unknown) => {
     savedOrder = order;
@@ -425,6 +494,7 @@ test("calculates the order total from database menu prices", async () => {
       items: [{ menuItemId: firstId, quantity: 2 }],
     });
     assert.equal((result.order as { total: number }).total, 360);
+    assert.equal((savedOrder as { paymentMethod: string }).paymentMethod, "cash");
     assert.equal(result.receiptToken.length, 64);
     assert.equal(
       (savedOrder as { receiptTokenHash: string }).receiptTokenHash.length,
@@ -440,6 +510,7 @@ test("calculates the order total from database menu prices", async () => {
         .items[0].lineTotal,
       360,
     );
+    assert.equal((savedOrder as { items: Array<{ categoryName: string }> }).items[0].categoryName, "Momo");
   } finally {
     RestaurantTable.findOne = savedMethods.findOne;
     MenuItem.find = savedMethods.find;
@@ -513,98 +584,47 @@ test("accepts only defined order states", () => {
   assert.throws(() => validateOrderStatus("paid"), HttpError);
 });
 
-test("validates staff approval decisions and six-digit customer codes", () => {
+test("validates staff approval decisions without a customer code", () => {
   assert.equal(validateOrderApprovalDecision({ decision: "accept" }), "accept");
   assert.equal(validateOrderApprovalDecision({ decision: "reject" }), "reject");
   assert.throws(() => validateOrderApprovalDecision({ decision: "maybe" }), HttpError);
   assert.throws(() => validateOrderApprovalDecision({ decision: "accept", extra: true }), HttpError);
-  assert.equal(validateOrderConfirmation({ code: "004219" }), "004219");
-  assert.throws(() => validateOrderConfirmation({ code: 4219 }), HttpError);
-  assert.throws(() => validateOrderConfirmation({ code: "42" }), HttpError);
 });
 
-test("staff acceptance creates a short-lived six-digit code", async () => {
+test("staff acceptance releases the order to the kitchen directly", async () => {
   const savedFindOneAndUpdate = Order.findOneAndUpdate;
+  let filter: Record<string, any> | undefined;
   let update: Record<string, any> | undefined;
-  Order.findOneAndUpdate = ((filter: unknown, value: Record<string, any>) => {
-    update = { filter, value };
-    return Promise.resolve({ approvalStatus: value.$set.approvalStatus });
+  Order.findOneAndUpdate = ((query: Record<string, any>, updateDoc: Record<string, any>) => {
+    filter = query;
+    update = updateDoc;
+    return Promise.resolve({ approvalStatus: updateDoc.$set.approvalStatus });
   }) as never;
 
-  const startedAt = Date.now();
   try {
     const result = await decideOrderApproval(expectedOrderId.toString(), "accept");
-    const expiresAt = update?.value.$set.approvalCodeExpiresAt as Date;
-    assert.equal(result?.approvalStatus, "awaiting_customer");
-    assert.match(update?.value.$set.approvalCode, /^\d{6}$/);
-    assert.ok(expiresAt.getTime() >= startedAt + 4 * 60_000);
-    assert.ok(expiresAt.getTime() <= Date.now() + 5 * 60_000);
-  } finally {
-    Order.findOneAndUpdate = savedFindOneAndUpdate;
-  }
-});
-
-test("customer confirmation consumes the code and releases the order", async () => {
-  const savedFindOne = Order.findOne;
-  const savedFindOneAndUpdate = Order.findOneAndUpdate;
-  const receiptToken = "r".repeat(64);
-  const pendingOrder = {
-    approvalStatus: "awaiting_customer",
-    approvalCode: "004219",
-    approvalCodeExpiresAt: new Date(Date.now() + 60_000),
-    approvalCodeAttempts: 0,
-  };
-  let releaseFilter: Record<string, any> | undefined;
-  let releaseUpdate: Record<string, any> | undefined;
-  Order.findOne = (() => ({
-    select: async () => pendingOrder,
-  })) as never;
-  Order.findOneAndUpdate = ((filter: Record<string, any>, update: Record<string, any>) => {
-    releaseFilter = filter;
-    releaseUpdate = update;
-    return Promise.resolve({ approvalStatus: "released" });
-  }) as never;
-
-  try {
-    const result = await confirmOrderApproval(
-      expectedOrderId.toString(),
-      receiptToken,
-      "004219",
-    );
+    assert.deepEqual(filter?.approvalStatus.$in, ["awaiting_staff", "awaiting_customer", "expired"]);
     assert.equal(result?.approvalStatus, "released");
-    assert.equal(releaseFilter?.approvalCode, "004219");
-    assert.equal(releaseFilter?.receiptTokenHash, createHash("sha256").update(receiptToken).digest("hex"));
-    assert.equal(releaseUpdate?.$set.approvalStatus, "released");
-    assert.ok(releaseUpdate?.$unset.approvalCode);
-    assert.ok(releaseUpdate?.$unset.approvalCodeExpiresAt);
+    assert.equal(update?.$set.approvalStatus, "released");
+    assert.ok(update?.$unset.approvalCode);
   } finally {
-    Order.findOne = savedFindOne;
     Order.findOneAndUpdate = savedFindOneAndUpdate;
   }
 });
 
-test("customer order lookup expires an elapsed confirmation code", async () => {
-  const savedFindOne = Order.findOne;
+test("staff rejection marks the order rejected", async () => {
   const savedFindOneAndUpdate = Order.findOneAndUpdate;
-  const oldOrder = {
-    approvalStatus: "awaiting_customer",
-    approvalCode: "004219",
-    approvalCodeExpiresAt: new Date(Date.now() - 1000),
-  };
-  let expiryUpdate: Record<string, any> | undefined;
-  Order.findOne = (() => ({ select: async () => oldOrder })) as never;
-  Order.findOneAndUpdate = ((_filter: unknown, update: Record<string, any>) => {
-    expiryUpdate = update;
-    return { select: async () => ({ approvalStatus: "expired" }) };
+  let update: Record<string, any> | undefined;
+  Order.findOneAndUpdate = ((_query: unknown, updateDoc: Record<string, any>) => {
+    update = updateDoc;
+    return Promise.resolve({ approvalStatus: updateDoc.$set.approvalStatus });
   }) as never;
 
   try {
-    const result = await getOrderById(expectedOrderId.toString(), "r".repeat(64));
-    assert.equal(result?.approvalStatus, "expired");
-    assert.equal(expiryUpdate?.$set.approvalStatus, "expired");
-    assert.ok(expiryUpdate?.$unset.approvalCode);
+    const result = await decideOrderApproval(expectedOrderId.toString(), "reject");
+    assert.equal(result?.approvalStatus, "rejected");
+    assert.equal(update?.$set.approvalStatus, "rejected");
   } finally {
-    Order.findOne = savedFindOne;
     Order.findOneAndUpdate = savedFindOneAndUpdate;
   }
 });
@@ -661,6 +681,135 @@ test("GET /api/staff/socket-token requires the staff key and returns a verifiabl
       assert.equal(verifyStaffSocketToken(body.token, staffKey), true);
     });
   } finally {
+    if (previousKey === undefined) delete process.env.STAFF_API_KEY;
+    else process.env.STAFF_API_KEY = previousKey;
+  }
+});
+
+test("staff can record cash only against a completed order", async () => {
+  const previousKey = process.env.STAFF_API_KEY;
+  const previousUpdate = Order.findOneAndUpdate;
+  const staffKey = "p".repeat(32);
+  const fakeOrder = {
+    _id: expectedOrderId,
+    tableId: "1",
+    items: [{ menuItem: new mongoose.Types.ObjectId(firstId), name: "Momo", unitPrice: 180, quantity: 1, lineTotal: 180 }],
+    total: 180,
+    status: "completed",
+    approvalStatus: "released",
+    paymentMethod: "cash",
+    paymentStatus: { status: "paid" },
+    createdAt: new Date(),
+  };
+  process.env.STAFF_API_KEY = staffKey;
+  Order.findOneAndUpdate = ((filter: Record<string, unknown>, update: Record<string, any>) => {
+    assert.equal(filter.status, "completed");
+    assert.equal(filter["paymentStatus.status"] && typeof filter["paymentStatus.status"], "object");
+    assert.equal(update.$set["paymentStatus.status"], "paid");
+    return Promise.resolve(fakeOrder);
+  }) as never;
+
+  try {
+    await withAppServer(async (baseUrl) => {
+      const rejected = await fetch(`${baseUrl}/api/orders/${expectedOrderId}/payment-status`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${staffKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: "unpaid" }),
+      });
+      assert.equal(rejected.status, 400);
+
+      const response = await fetch(`${baseUrl}/api/orders/${expectedOrderId}/payment-status`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${staffKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: "paid" }),
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.order.paymentMethod, "cash");
+      assert.equal(body.order.paymentStatus, "paid");
+    });
+
+    assert.throws(() => validateMarkPaymentBody({ status: "unpaid" }), HttpError);
+  } finally {
+    Order.findOneAndUpdate = previousUpdate;
+    if (previousKey === undefined) delete process.env.STAFF_API_KEY;
+    else process.env.STAFF_API_KEY = previousKey;
+  }
+});
+
+test("cash cannot be recorded while an order is still in progress", async () => {
+  const savedFindOneAndUpdate = Order.findOneAndUpdate;
+  const savedFindById = Order.findById;
+  Order.findOneAndUpdate = (() => Promise.resolve(null)) as never;
+  Order.findById = (() => ({
+    select: async () => ({ status: "preparing" }),
+  })) as never;
+
+  try {
+    await assert.rejects(
+      markOrderPaymentPaid(expectedOrderId.toString()),
+      (error: unknown) => error instanceof HttpError && error.statusCode === 409,
+    );
+  } finally {
+    Order.findOneAndUpdate = savedFindOneAndUpdate;
+    Order.findById = savedFindById;
+  }
+});
+
+test("daily report dates use Nepal local days and reject invalid dates", () => {
+  const reportDate = validateReportDate("2026-12-08");
+  assert.equal(reportDate.start.toISOString(), "2026-12-07T18:15:00.000Z");
+  assert.equal(reportDate.end.toISOString(), "2026-12-08T18:15:00.000Z");
+  assert.throws(() => validateReportDate("2026-02-30"), HttpError);
+  assert.throws(() => validateReportDate(undefined), HttpError);
+});
+
+test("GET /api/orders/reports/daily protects and summarizes completed payments", async () => {
+  const previousKey = process.env.STAFF_API_KEY;
+  const previousAggregate = Order.aggregate;
+  const staffKey = "d".repeat(32);
+  let capturedPipeline: unknown[] = [];
+  process.env.STAFF_API_KEY = staffKey;
+  Order.aggregate = ((pipeline: unknown[]) => {
+    capturedPipeline = pipeline;
+    return Promise.resolve([{
+      completedOrderCount: 3,
+      paidOrderCount: 2,
+      paidRevenue: 510,
+      unpaidCompletedCount: 1,
+      unpaidAmount: 160,
+    }]);
+  }) as never;
+
+  try {
+    await withAppServer(async (baseUrl) => {
+      const unauthorized = await fetch(`${baseUrl}/api/orders/reports/daily?date=2026-12-08`);
+      assert.equal(unauthorized.status, 401);
+
+      const response = await fetch(`${baseUrl}/api/orders/reports/daily?date=2026-12-08`, {
+        headers: { Authorization: `Bearer ${staffKey}` },
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), {
+        date: "2026-12-08",
+        currency: "NPR",
+        completedOrderCount: 3,
+        paidOrderCount: 2,
+        paidRevenue: 510,
+        unpaidCompletedCount: 1,
+        unpaidAmount: 160,
+      });
+      assert.equal(JSON.stringify(capturedPipeline).includes("paid"), true);
+      assert.equal(JSON.stringify(capturedPipeline).includes("completed"), true);
+    });
+  } finally {
+    Order.aggregate = previousAggregate;
     if (previousKey === undefined) delete process.env.STAFF_API_KEY;
     else process.env.STAFF_API_KEY = previousKey;
   }

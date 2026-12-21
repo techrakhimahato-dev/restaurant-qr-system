@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { Tenant } from "../models/Tenant.ts";
 
 export async function connectToDatabase(): Promise<void> {
   const uri = process.env.MONGODB_URI?.trim();
@@ -21,5 +22,34 @@ export async function connectToDatabase(): Promise<void> {
 
   mongoose.set("strictQuery", true);
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 8_000 });
+  const parsed = new URL(uri);
+  const databaseName = process.env.DEFAULT_TENANT_DATABASE?.trim()
+    || parsed.pathname.replace(/^\//, "").split("/")[0]
+    || "test";
+  const defaultSlug = process.env.DEFAULT_TENANT_SLUG?.trim().toLowerCase() || "himalayan";
+  const adminEmail = process.env.STAFF_ADMIN_EMAIL?.trim().toLowerCase();
+  if (!adminEmail) throw new Error("STAFF_ADMIN_EMAIL is required to bootstrap the default restaurant administrator");
+  await Tenant.updateOne(
+    { slug: defaultSlug },
+    {
+      $set: {
+        adminEmail,
+        paymentConfig: {
+          khaltiSecretKey: process.env.KHALTI_SECRET_KEY,
+          khaltiEnvironment: process.env.KHALTI_ENV || "test",
+          esewaSecretKey: process.env.ESEWA_SECRET_KEY,
+          esewaProductCode: process.env.ESEWA_PRODUCT_CODE,
+          esewaEnvironment: process.env.ESEWA_ENV || "test",
+        },
+      },
+      $setOnInsert: {
+        name: process.env.DEFAULT_RESTAURANT_NAME?.trim() || "Himalayan Restaurant",
+        tagline: process.env.DEFAULT_RESTAURANT_TAGLINE?.trim() || "Freshly prepared. Traditionally inspired.",
+        databaseName,
+        frontendOrigin: process.env.FRONTEND_URL?.split(",")[0]?.trim() || "http://localhost:3000",
+      },
+    },
+    { upsert: true },
+  );
   console.info("MongoDB connection established");
 }

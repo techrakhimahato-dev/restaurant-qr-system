@@ -5,6 +5,9 @@ import Cart from "@/components/Cart";
 import MenuCard from "@/components/MenuCard";
 import RestaurantNav from "@/components/RestaurantNav";
 import type { MenuItem } from "@/types/menu";
+import type { RestaurantBranding } from "@/app/lib/restaurantBranding";
+
+type PaymentMethod = "cash" | "khalti" | "esewa";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api"
@@ -17,16 +20,38 @@ async function responseError(response: Response): Promise<string> {
   return payload?.error ?? `Request failed (${response.status})`;
 }
 
+function tenantFetch(url: string, tenantSlug: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("X-Restaurant-Slug", tenantSlug);
+  return fetch(url, { ...init, headers });
+}
+
 function categoryName(category: MenuItem["category"]): string {
   if (typeof category === "string") return category;
   return category?.name ?? "From our kitchen";
 }
 
-export default function TableClient({ tableId }: { tableId: string }) {
+function orderStorageKey(tableId: string, restaurantSlug: string) {
+  return restaurantSlug === "himalayan" ? `current-order:${tableId}` : `current-order:${restaurantSlug}:${tableId}`;
+}
+function cartStorageKey(tableId: string, restaurantSlug: string) {
+  return restaurantSlug === "himalayan" ? `pending-cart:${tableId}` : `pending-cart:${restaurantSlug}:${tableId}`;
+}
+
+export default function TableClient({ tableId, restaurantSlug = "himalayan", initialBranding }: { tableId: string; restaurantSlug?: string; initialBranding?: RestaurantBranding }) {
   const [cart, setCart] = useState<MenuItem[]>([]);
   const [menu, setMenu] = useState<MenuItem[]>([]);
+  const [availableCategories, setAvailableCategories] = useState<string[]>([]);
   const [tableName, setTableName] = useState<string | null>(null);
+  const [restaurantName, setRestaurantName] = useState(initialBranding?.name || "Restaurant");
+  const [restaurantLogoUrl, setRestaurantLogoUrl] = useState(initialBranding?.logoUrl || "");
+  const [restaurantTagline, setRestaurantTagline] = useState(initialBranding?.tagline || "Freshly prepared. Traditionally inspired.");
+  const [restaurantTheme, setRestaurantTheme] = useState(initialBranding?.theme || "himalayan");
   const [selectedCategories, setSelectedCategories] = useState<string[]>(["All"]);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [orderPaymentMethod, setOrderPaymentMethod] = useState<PaymentMethod>("cash");
+  const [paymentOptions, setPaymentOptions] = useState({ khalti: false, esewa: false });
   const [searchTerm, setSearchTerm] = useState("");
   const [sortOrder, setSortOrder] = useState("recommended");
   const [isLoading, setIsLoading] = useState(true);
@@ -38,9 +63,57 @@ export default function TableClient({ tableId }: { tableId: string }) {
   const [receiptToken, setReceiptToken] = useState<string | null>(null);
   const [orderStatus, setOrderStatus] = useState<string | null>(null);
   const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
-  const [confirmationCode, setConfirmationCode] = useState<string | null>(null);
-  const [codeInput, setCodeInput] = useState("");
-  const [isConfirmingCode, setIsConfirmingCode] = useState(false);
+  const [paymentStatus, setPaymentStatus] = useState<string | null>(null);
+  const currentOrderKey = orderStorageKey(tableId, restaurantSlug);
+  const pendingCartKey = cartStorageKey(tableId, restaurantSlug);
+  useEffect(() => {
+    let active = true;
+    void tenantFetch(`${API_BASE}/payments/options`, restaurantSlug, { cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload) => {
+        if (active && payload.providers) {
+          const options = {
+            khalti: payload.providers.khalti === true,
+            esewa: payload.providers.esewa === true,
+          };
+          setPaymentOptions(options);
+          setPaymentMethod((current) => current === "khalti" && !options.khalti || current === "esewa" && !options.esewa ? "cash" : current);
+        }
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [restaurantSlug]);
+  useEffect(() => {
+    let cancelled = false;
+    void tenantFetch(`${API_BASE}/restaurant`, restaurantSlug).then((response) => response.json()).then((payload) => {
+      if (!cancelled && typeof payload.restaurant?.name === "string") setRestaurantName(payload.restaurant.name);
+      if (!cancelled && typeof payload.restaurant?.logoUrl === "string") setRestaurantLogoUrl(payload.restaurant.logoUrl);
+      if (!cancelled && typeof payload.restaurant?.tagline === "string") setRestaurantTagline(payload.restaurant.tagline);
+      if (!cancelled && ["himalayan", "terracotta", "indigo", "sage"].includes(payload.restaurant?.theme)) setRestaurantTheme(payload.restaurant.theme);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [restaurantSlug]);
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadCategories() {
+      try {
+        const response = await tenantFetch(`${API_BASE}/categories`, restaurantSlug);
+        const payload = await response.json();
+        if (!response.ok || !Array.isArray(payload.categories)) return;
+        if (!cancelled) {
+          setAvailableCategories(payload.categories
+            .map((category: { name?: unknown }) => category.name)
+            .filter((name: unknown): name is string => typeof name === "string"));
+        }
+      } catch {
+        // The menu can still load if the separate category request fails.
+      }
+    }
+
+    void loadCategories();
+    return () => { cancelled = true; };
+  }, [restaurantSlug]);
   useEffect(() => {
     if (!orderId || !receiptToken) return;
     const currentOrderId = orderId;
@@ -50,8 +123,9 @@ export default function TableClient({ tableId }: { tableId: string }) {
 
     async function loadStatus() {
       try {
-        const response = await fetch(
+        const response = await tenantFetch(
           `${API_BASE}/orders/${encodeURIComponent(currentOrderId)}`,
+          restaurantSlug,
           { headers: { Authorization: `Bearer ${currentReceiptToken}` } },
         );
         if (!response.ok) throw new Error(await responseError(response));
@@ -64,11 +138,7 @@ export default function TableClient({ tableId }: { tableId: string }) {
         if (!cancelled) {
           setOrderStatus(payload.order.status);
           setApprovalStatus(payload.order.approvalStatus);
-          setConfirmationCode(
-            typeof payload.order.confirmationCode === "string"
-              ? payload.order.confirmationCode
-              : null,
-          );
+          setPaymentStatus(payload.order.paymentStatus ?? "unpaid");
         }
       } catch (error) {
         if (!cancelled) {
@@ -91,7 +161,7 @@ export default function TableClient({ tableId }: { tableId: string }) {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [orderId, receiptToken]);
+  }, [orderId, receiptToken, restaurantSlug]);
   useEffect(() => {
     let cancelled = false;
 
@@ -102,14 +172,12 @@ export default function TableClient({ tableId }: { tableId: string }) {
       setReceiptToken(null);
       setOrderStatus(null);
       setApprovalStatus(null);
-      setConfirmationCode(null);
-      setCodeInput("");
-      const storageKey = `current-order:${tableId}`;
+      const storageKey = currentOrderKey;
       const storedOrder = sessionStorage.getItem(storageKey);
 
       if (storedOrder) {
         try {
-          const savedOrder: { orderId?: unknown; receiptToken?: unknown } =
+          const savedOrder: { orderId?: unknown; receiptToken?: unknown; paymentMethod?: unknown } =
             JSON.parse(storedOrder);
 
           if (
@@ -118,6 +186,10 @@ export default function TableClient({ tableId }: { tableId: string }) {
           ) {
             setOrderId(savedOrder.orderId);
             setReceiptToken(savedOrder.receiptToken);
+            if (savedOrder.paymentMethod === "khalti" || savedOrder.paymentMethod === "esewa" || savedOrder.paymentMethod === "cash") {
+              setPaymentMethod(savedOrder.paymentMethod);
+              setOrderPaymentMethod(savedOrder.paymentMethod);
+            }
           } else {
             sessionStorage.removeItem(storageKey);
           }
@@ -128,8 +200,8 @@ export default function TableClient({ tableId }: { tableId: string }) {
 
       try {
         const [tableResponse, menuResponse] = await Promise.all([
-          fetch(`${API_BASE}/tables/${encodeURIComponent(tableId)}`),
-          fetch(`${API_BASE}/menu`),
+          tenantFetch(`${API_BASE}/tables/${encodeURIComponent(tableId)}`, restaurantSlug),
+          tenantFetch(`${API_BASE}/menu`, restaurantSlug),
         ]);
         if (!tableResponse.ok)
           throw new Error(await responseError(tableResponse));
@@ -142,14 +214,31 @@ export default function TableClient({ tableId }: { tableId: string }) {
           throw new Error("Menu response was invalid");
 
         if (!cancelled) {
-          setCart([]);
           setTableName(tablePayload.table?.name ?? `Table ${tableId}`);
-          setMenu(
-            menuPayload.items.map((item: MenuItem) => ({
+          const loadedMenu = menuPayload.items.map((item: MenuItem) => ({
               ...item,
               id: String(item.id),
-            })),
-          );
+            }));
+          setMenu(loadedMenu);
+          const savedCart = sessionStorage.getItem(pendingCartKey);
+          if (savedCart) {
+            try {
+              const parsed = JSON.parse(savedCart) as MenuItem[];
+              const restored = parsed.flatMap((savedItem) => {
+                const current = loadedMenu.find((item: MenuItem) => String(item.id) === String(savedItem.id));
+                const quantity = Number(savedItem.quantity ?? 1);
+                return current && Number.isInteger(quantity) && quantity > 0 && quantity <= 99
+                  ? [{ ...current, quantity }]
+                  : [];
+              });
+              setCart(restored);
+            } catch {
+              sessionStorage.removeItem(pendingCartKey);
+              setCart([]);
+            }
+          } else {
+            setCart([]);
+          }
         }
       } catch (error) {
         if (!cancelled)
@@ -165,12 +254,20 @@ export default function TableClient({ tableId }: { tableId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [tableId]);
+  }, [tableId, restaurantSlug, currentOrderKey, pendingCartKey]);
 
   const categories = useMemo(
-    () => ["All", ...new Set(menu.map((item) => categoryName(item.category)))],
-    [menu],
+    () => ["All", ...new Set([
+      ...availableCategories,
+      ...menu.map((item) => categoryName(item.category)),
+    ])],
+    [availableCategories, menu],
   );
+  const categoryTabs = useMemo(() => {
+    const preferred = ["All", "Chef’s Specials", "Momos", "Noodles", "Main Course", "Rice & Curry", "Snacks", "Drinks", "Desserts"];
+    const aliases = new Set(["All", "Momo", "Chef’s Specials", "Noodles", "Main Course", "Rice & Curry", "Snacks", "Drinks", "Desserts"]);
+    return [...preferred, ...categories.filter((category) => !aliases.has(category))];
+  }, [categories]);
   const visibleMenu = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
     const filtered = menu.filter((item) => {
@@ -192,6 +289,16 @@ export default function TableClient({ tableId }: { tableId: string }) {
       return menu.indexOf(first) - menu.indexOf(second);
     });
   }, [menu, searchTerm, selectedCategories, sortOrder]);
+  const menuSections = useMemo(() => {
+    const grouped = new Map<string, MenuItem[]>();
+    for (const item of visibleMenu) {
+      const category = categoryName(item.category);
+      const sectionItems = grouped.get(category) ?? [];
+      sectionItems.push(item);
+      grouped.set(category, sectionItems);
+    }
+    return [...grouped].map(([name, items]) => ({ name, items }));
+  }, [visibleMenu]);
   const cartCount = cart.reduce((sum, item) => sum + (item.quantity ?? 1), 0);
 
   function addToCart(item: MenuItem) {
@@ -221,14 +328,7 @@ export default function TableClient({ tableId }: { tableId: string }) {
   }
 
   function toggleCategory(category: string) {
-    setSelectedCategories((current) => {
-      if (category === "All") return ["All"];
-      const selected = current.filter((value) => value !== "All");
-      const next = selected.includes(category)
-        ? selected.filter((value) => value !== category)
-        : [...selected, category];
-      return next.length > 0 ? next : ["All"];
-    });
+    setSelectedCategories([category]);
   }
 
   async function refreshOrderStatus() {
@@ -236,8 +336,9 @@ export default function TableClient({ tableId }: { tableId: string }) {
     setCheckoutError(null);
     setIsRefreshingStatus(true);
     try {
-      const response = await fetch(
+      const response = await tenantFetch(
         `${API_BASE}/orders/${encodeURIComponent(orderId)}`,
+        restaurantSlug,
         {
           headers: { Authorization: `Bearer ${receiptToken}` },
         },
@@ -248,11 +349,7 @@ export default function TableClient({ tableId }: { tableId: string }) {
         throw new Error("Order status response was invalid");
       setOrderStatus(payload.order.status);
       setApprovalStatus(payload.order.approvalStatus);
-      setConfirmationCode(
-        typeof payload.order.confirmationCode === "string"
-          ? payload.order.confirmationCode
-          : null,
-      );
+      setPaymentStatus(payload.order.paymentStatus ?? "unpaid");
     } catch (error) {
       setCheckoutError(
         error instanceof Error
@@ -264,45 +361,53 @@ export default function TableClient({ tableId }: { tableId: string }) {
     }
   }
 
-  async function confirmOrderCode() {
-    if (!orderId || !receiptToken || codeInput.length !== 6 || isConfirmingCode) return;
-    setCheckoutError(null);
-    setIsConfirmingCode(true);
-    try {
-      const response = await fetch(
-        `${API_BASE}/orders/${encodeURIComponent(orderId)}/confirm`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${receiptToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ code: codeInput }),
-        },
-      );
-      if (!response.ok) throw new Error(await responseError(response));
-      const payload = await response.json();
-      setApprovalStatus(payload.order?.approvalStatus ?? null);
-      setOrderStatus(payload.order?.status ?? null);
-      setConfirmationCode(null);
-      setCodeInput("");
-    } catch (error) {
-      setCheckoutError(error instanceof Error ? error.message : "Could not confirm the code");
-    } finally {
-      setIsConfirmingCode(false);
-    }
-  }
-
   async function placeOrder() {
     if (cart.length === 0 || isSubmitting) return;
     setCheckoutError(null);
     setIsSubmitting(true);
     try {
-      const response = await fetch(`${API_BASE}/orders`, {
+      if (paymentMethod !== "cash") {
+      const response = await tenantFetch(`${API_BASE}/payments/${paymentMethod}/initiate`, restaurantSlug, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tableId,
+            items: cart.map((item) => ({ menuItemId: String(item.id), quantity: item.quantity ?? 1 })),
+          }),
+        });
+        if (!response.ok) throw new Error(await responseError(response));
+        const payload = await response.json();
+        if (typeof payload.orderId !== "string" || typeof payload.receiptToken !== "string" || typeof payload.checkoutUrl !== "string") {
+          throw new Error("Payment checkout response was invalid");
+        }
+        sessionStorage.setItem(currentOrderKey, JSON.stringify({ orderId: payload.orderId, receiptToken: payload.receiptToken, paymentMethod }));
+        setOrderPaymentMethod(paymentMethod);
+        sessionStorage.setItem(pendingCartKey, JSON.stringify(cart));
+        if (paymentMethod === "khalti") {
+          window.location.assign(payload.checkoutUrl);
+          return;
+        }
+        if (typeof payload.fields !== "object" || payload.fields === null) throw new Error("eSewa checkout response was invalid");
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = payload.checkoutUrl;
+        Object.entries(payload.fields as Record<string, unknown>).forEach(([name, value]) => {
+          const input = document.createElement("input");
+          input.type = "hidden";
+          input.name = name;
+          input.value = String(value);
+          form.append(input);
+        });
+        document.body.append(form);
+        form.submit();
+        return;
+      }
+      const response = await tenantFetch(`${API_BASE}/orders`, restaurantSlug, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tableId,
+          paymentMethod,
           items: cart.map((item) => ({
             menuItemId: String(item.id),
             quantity: item.quantity ?? 1,
@@ -317,16 +422,20 @@ export default function TableClient({ tableId }: { tableId: string }) {
         throw new Error("Order response was invalid");
       setApprovalStatus(payload.order.approvalStatus ?? "awaiting_staff");
       setOrderStatus(payload.order.status ?? "pending");
+      setPaymentStatus(payload.order.paymentStatus ?? "unpaid");
       setOrderId(payload.order.id);
       setReceiptToken(payload.receiptToken);
+      setOrderPaymentMethod("cash");
       sessionStorage.setItem(
-        `current-order:${tableId}`,
+        currentOrderKey,
         JSON.stringify({
           orderId: payload.order.id,
           receiptToken: payload.receiptToken,
+          paymentMethod: "cash",
         }),
       );
       setCart([]);
+      sessionStorage.removeItem(pendingCartKey);
     } catch (error) {
       setCheckoutError(
         error instanceof Error ? error.message : "Could not place the order",
@@ -337,9 +446,11 @@ export default function TableClient({ tableId }: { tableId: string }) {
   }
 
   return (
-    <main id="top" className="restaurant-page table-menu-page">
+    <main id="top" className="restaurant-page table-menu-page" data-brand-theme={restaurantTheme}>
       <div className="page-shell">
         <RestaurantNav
+          restaurantName={restaurantName}
+          logoUrl={restaurantLogoUrl}
           tableName={tableName ?? `Table ${tableId}`}
           cartCount={cartCount}
         />
@@ -349,72 +460,32 @@ export default function TableClient({ tableId }: { tableId: string }) {
           id="menu"
           aria-labelledby="menu-title"
         >
-          <div className="menu-page-heading">
-            <div>
-              <p className="breadcrumbs"><a href="#top">Home</a><span>/</span>Full menu</p>
-              <h1 id="menu-title">Full Menu</h1>
-              <p className="menu-page-description">
-                {menu.length} dishes made fresh for {tableName ?? "your table"}
-              </p>
+          <section className="ordering-hero" aria-label="Restaurant introduction">
+            <div className="ordering-hero-copy">
+              <p className="eyebrow"><span className="eyebrow-line" /> A TASTE OF THE MOUNTAINS</p>
+              <h1 id="menu-title">Discover the Taste<br /><em>of {restaurantName.replace(/\s+restaurant$/i, "")}</em></h1>
+              <p>{restaurantTagline}</p>
+              <form className="menu-search" role="search" onSubmit={(event) => event.preventDefault()}>
+                <span aria-hidden="true">⌕</span>
+                <input aria-label="Search menu" value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search your favourite food…" />
+                {searchTerm && <button type="button" onClick={() => setSearchTerm("")}>Clear</button>}
+              </form>
+              <span className="hero-table-note">NOW ORDERING FOR <strong>{tableName ?? `Table ${tableId}`}</strong></span>
             </div>
-            <form
-              className="menu-search"
-              role="search"
-              onSubmit={(event) => event.preventDefault()}
-            >
-              <span aria-hidden="true">⌕</span>
-              <input
-                aria-label="Search menu"
-                value={searchTerm}
-                onChange={(event) => setSearchTerm(event.target.value)}
-                placeholder="Search dishes or categories…"
-              />
-              {searchTerm && (
-                <button type="button" onClick={() => setSearchTerm("")}>
-                  Clear
-                </button>
-              )}
-            </form>
-          </div>
+            <div className="ordering-hero-photo" role="img" aria-label={`A freshly prepared meal from ${restaurantName}`} />
+          </section>
+          <nav className="category-tabs" id="categories" aria-label="Menu categories">
+            {categoryTabs.map((category) => {
+              const actual = category === "Momos" ? "Momo" : category;
+              const active = selectedCategories.includes("All") ? category === "All" : selectedCategories.includes(actual);
+              return <button key={category} type="button" className={active ? "category-tab active" : "category-tab"} aria-pressed={active} onClick={() => { toggleCategory(category === "All" ? "All" : actual); document.getElementById("menu-list")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{category}</button>;
+            })}
+          </nav>
 
-          <div className="menu-layout">
-            <aside className="menu-filters" id="categories">
-              <div className="filter-heading">
-                <h2>Filters</h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategories(["All"]);
-                    setSearchTerm("");
-                    setSortOrder("recommended");
-                  }}
-                >
-                  Clear all
-                </button>
-              </div>
-              <fieldset className="category-filter-group">
-                <legend>Category</legend>
-                {categories.map((category) => (
-                  <label className="category-checkbox" key={category}>
-                    <input
-                      type="checkbox"
-                      name="menu-category"
-                      checked={selectedCategories.includes(category)}
-                      onChange={() => toggleCategory(category)}
-                    />
-                    <span>{category}</span>
-                  </label>
-                ))}
-              </fieldset>
-              <div className="filter-note">
-                <span aria-hidden="true">✦</span>
-                <p>Everything is prepared fresh when you order.</p>
-              </div>
-            </aside>
-
-            <div className="menu-content">
+          <div className="menu-layout ordering-layout">
+            <div className="menu-content" id="menu-list">
               <div className="menu-toolbar">
-                <strong>{visibleMenu.length} menu items</strong>
+                <span className="menu-result-count">{visibleMenu.length} dishes</span>
                 <label className="sort-control">
                   <span>Sort by</span>
                   <select value={sortOrder} onChange={(event) => setSortOrder(event.target.value)}>
@@ -447,34 +518,26 @@ export default function TableClient({ tableId }: { tableId: string }) {
               )}
               {!isLoading && !loadError && menu.length > 0 && visibleMenu.length === 0 && (
                   <p className="status-message">
-                    No dishes match these filters. Try another category or search.
+                    {selectedCategories.length === 1 && !selectedCategories.includes("All") && !searchTerm.trim() && !menu.some((item) => categoryName(item.category) === selectedCategories[0])
+                      ? "No dishes in this category yet. Please check back soon."
+                      : "No dishes match these filters. Try another category or search."}
                   </p>
               )}
-              <div className="menu-grid">
-                {!isLoading &&
-                  !loadError &&
-                  visibleMenu.map((item) => (
-                    <MenuCard
-                      key={item.id}
-                      item={item}
-                      onAddToCart={addToCart}
-                    />
-                  ))}
-              </div>
+              {!isLoading && !loadError && menuSections.map((section) => (
+                <section className="menu-category-section" key={section.name} aria-label={section.name}>
+                  <header className="menu-category-heading">
+                    <h2>{section.name}</h2>
+                    <span>{section.items.length} {section.items.length === 1 ? "dish" : "dishes"}</span>
+                  </header>
+                  <div className="menu-grid">
+                    {section.items.map((item) => (
+                      <MenuCard key={item.id} item={item} onAddToCart={addToCart} />
+                    ))}
+                  </div>
+                </section>
+              ))}
             </div>
-          </div>
-        </section>
-
-        <section
-          id="your-order"
-          className="order-section"
-          aria-labelledby="order-section-title"
-        >
-          <div className="order-section-copy">
-            <p className="eyebrow">YOUR TABLE · {tableName ?? tableId}</p>
-            <h2 id="order-section-title">Your order</h2>
-            <p>Add your favorites, then review your order before sending it to the team.</p>
-          </div>
+            <aside id="your-order" className="order-section" aria-label="Order summary">
           <Cart
             cart={cart}
             onAdd={addToCart}
@@ -484,20 +547,32 @@ export default function TableClient({ tableId }: { tableId: string }) {
             checkoutError={checkoutError}
             orderId={orderId}
             orderStatus={orderStatus}
+            paymentStatus={paymentStatus}
             approvalStatus={approvalStatus}
-            confirmationCode={confirmationCode}
-            codeInput={codeInput}
-            isConfirming={isConfirmingCode}
-            onCodeInput={setCodeInput}
-            onConfirmCode={confirmOrderCode}
             onRefreshStatus={refreshOrderStatus}
             isRefreshingStatus={isRefreshingStatus}
+            paymentMethod={paymentMethod}
+            orderPaymentMethod={orderPaymentMethod}
+            onPaymentMethodChange={setPaymentMethod}
+            paymentOptions={paymentOptions}
           />
+            </aside>
+          </div>
         </section>
+
+          {isCartOpen && <div className="cart-drawer-backdrop" onClick={() => setIsCartOpen(false)}>
+            <div className="cart-drawer" role="dialog" aria-modal="true" aria-label="Your order" onClick={(event) => event.stopPropagation()}>
+              <button className="cart-drawer-close" type="button" onClick={() => setIsCartOpen(false)} aria-label="Close your order">×</button>
+              <Cart cart={cart} onAdd={addToCart} onRemove={removeFromCart} onSubmit={placeOrder} isSubmitting={isSubmitting} checkoutError={checkoutError} orderId={orderId} orderStatus={orderStatus} paymentStatus={paymentStatus} approvalStatus={approvalStatus} onRefreshStatus={refreshOrderStatus} isRefreshingStatus={isRefreshingStatus} paymentMethod={paymentMethod} orderPaymentMethod={orderPaymentMethod} onPaymentMethodChange={setPaymentMethod} paymentOptions={paymentOptions} />
+            </div>
+          </div>}
+          <button type="button" className="mobile-cart-bar" onClick={() => setIsCartOpen(true)} aria-label={`Open order, ${cartCount} items`}>
+            <span className="mobile-cart-count">{cartCount}</span><span>{cartCount ? "View your order" : "Start your order"}</span><strong>Rs {cart.reduce((sum, item) => sum + item.price * (item.quantity ?? 1), 0)}</strong>
+          </button>
 
         <footer className="site-footer">
           <a className="footer-brand" href="#top">
-            Himalayan<span>.</span>
+            {restaurantName}<span>.</span>
           </a>
           <p>Good food, shared well.</p>
           <a href="#top" className="back-to-top">

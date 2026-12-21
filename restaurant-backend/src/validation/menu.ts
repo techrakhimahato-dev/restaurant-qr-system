@@ -10,7 +10,7 @@ export function validateCreateMenuItem(body: unknown) {
     throw new HttpError(400, "Request body must be a JSON object");
   }
 
-  const allowedKeys = new Set(["name", "price", "categoryId", "description"]);
+  const allowedKeys = new Set(["name", "price", "categoryId", "description", "imageUrl", "isAvailable"]);
   if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
     throw new HttpError(400, "Request body contains an unsupported field");
   }
@@ -25,6 +25,20 @@ export function validateCreateMenuItem(body: unknown) {
     body.price < 0
   ) {
     throw new HttpError(400, "price must be a finite, non-negative number");
+  }
+  if (body.imageUrl !== undefined && (typeof body.imageUrl !== "string" || body.imageUrl.length > 2048)) {
+    throw new HttpError(400, "imageUrl must be a URL of at most 2048 characters");
+  }
+  let imageUrl = "";
+  if (typeof body.imageUrl === "string" && body.imageUrl.trim()) {
+    try {
+      const parsed = new URL(body.imageUrl.trim());
+      if (parsed.protocol !== "https:") throw new Error("HTTPS required");
+      imageUrl = parsed.toString();
+    } catch { throw new HttpError(400, "imageUrl must be a valid HTTPS image URL"); }
+  }
+  if (body.isAvailable !== undefined && typeof body.isAvailable !== "boolean") {
+    throw new HttpError(400, "isAvailable must be a boolean");
   }
   if (
     typeof body.categoryId !== "string" ||
@@ -49,5 +63,7 @@ export function validateCreateMenuItem(body: unknown) {
       typeof body.description === "string"
         ? body.description.trim()
         : undefined,
+    imageUrl,
+    isAvailable: body.isAvailable,
   };
 }

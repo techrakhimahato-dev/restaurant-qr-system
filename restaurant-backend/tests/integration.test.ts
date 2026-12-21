@@ -121,6 +121,7 @@ test(
       orderId = createPayload.order.id;
       assert.equal(createPayload.order.total, 360);
       assert.equal(createPayload.order.items[0].unitPrice, 180);
+      assert.equal(createPayload.order.items[0].categoryName, "Integration Test");
 
       const retrieveResponse = await fetch(`${baseUrl}/api/orders/${orderId}`, {
         headers: {
@@ -142,6 +143,21 @@ test(
 
       const staffKey = `integration-${randomBytes(24).toString("hex")}`;
       process.env.STAFF_API_KEY = staffKey;
+      const approvalResponse = await fetch(
+        `${baseUrl}/api/orders/${orderId}/approval`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${staffKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ decision: "accept" }),
+        },
+      );
+      assert.equal(approvalResponse.status, 200);
+      const approvalPayload = await approvalResponse.json();
+      assert.equal(approvalPayload.order.approvalStatus, "released");
+
       const listResponse = await fetch(
         `${baseUrl}/api/orders?status=pending&tableId=${tableId}`,
         {

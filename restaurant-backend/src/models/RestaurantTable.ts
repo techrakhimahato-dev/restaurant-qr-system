@@ -1,4 +1,5 @@
-import mongoose, { Schema } from "mongoose";
+import { Schema } from "mongoose";
+import { tenantModel } from "../tenancy/model.ts";
 
 const restaurantTableSchema = new Schema(
   {
@@ -16,4 +17,4 @@ const restaurantTableSchema = new Schema(
   { timestamps: true },
 );
 
-export const RestaurantTable = mongoose.models.RestaurantTable ?? mongoose.model("RestaurantTable", restaurantTableSchema);
+export const RestaurantTable = tenantModel("RestaurantTable", restaurantTableSchema);

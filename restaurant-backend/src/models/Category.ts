@@ -1,4 +1,5 @@
-import mongoose, { Schema } from "mongoose";
+import { Schema } from "mongoose";
+import { tenantModel } from "../tenancy/model.ts";
 
 const categorySchema = new Schema(
   {
@@ -10,4 +11,4 @@ const categorySchema = new Schema(
   { timestamps: true },
 );
 
-export const Category = mongoose.models.Category ?? mongoose.model("Category", categorySchema);
+export const Category = tenantModel("Category", categorySchema);

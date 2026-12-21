@@ -10,6 +10,7 @@ export interface MenuItem {
   price: number;
   quantity?: number;
   description?: string;
+  imageUrl?: string;
   category?: MenuCategory;
   isAvailable?: boolean;
 }

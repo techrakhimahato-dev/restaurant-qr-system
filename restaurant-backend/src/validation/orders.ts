@@ -1,10 +1,10 @@
-import { orderStatuses, type OrderStatus } from "../models/Order.ts";
+import { orderStatuses, paymentMethods, type OrderStatus } from "../models/Order.ts";
 import { HttpError } from "../lib/errors.ts";
 
 export type CreateOrderInput = {
   tableId: string;
   items: Array<{ menuItemId: string; quantity: number }>;
-  paymentMethod?: "cash" | "E-sewa" | "Khalti";
+  paymentMethod?: (typeof paymentMethods)[number];
 };
 
 export type OrderApprovalDecision = "accept" | "reject";
@@ -33,24 +33,17 @@ export function validateOrderApprovalDecision(body: unknown): OrderApprovalDecis
   return body.decision;
 }
 
-export function validateOrderConfirmation(body: unknown): string {
-  if (!isRecord(body) || Object.keys(body).length !== 1 || !("code" in body)) {
-    throw new HttpError(400, "Request body must contain only code");
-  }
-  if (typeof body.code !== "string" || !/^\d{6}$/.test(body.code)) {
-    throw new HttpError(400, "code must be a six-digit number");
-  }
-  return body.code;
-}
-
 export function validateCreateOrder(body: unknown): CreateOrderInput {
   if (!isRecord(body)) throw new HttpError(400, "Request body must be a JSON object");
-  const allowedKeys = new Set(["tableId", "items"]);
+  const allowedKeys = new Set(["tableId", "items", "paymentMethod"]);
   if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
-    throw new HttpError(400, "Request body may contain only tableId and items");
+    throw new HttpError(400, "Request body may contain only tableId, items, and paymentMethod");
   }
 
   const tableId = validateTableId(body.tableId);
+  if (body.paymentMethod !== undefined && (typeof body.paymentMethod !== "string" || !paymentMethods.includes(body.paymentMethod as (typeof paymentMethods)[number]))) {
+    throw new HttpError(400, `paymentMethod must be one of: ${paymentMethods.join(", ")}`);
+  }
   if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 50) {
     throw new HttpError(400, "items must contain between 1 and 50 entries");
   }
@@ -75,8 +68,30 @@ export function validateCreateOrder(body: unknown): CreateOrderInput {
 
   return {
     tableId,
+    paymentMethod: (body.paymentMethod as (typeof paymentMethods)[number] | undefined) ?? "cash",
     items: [...quantities].map(([menuItemId, quantity]) => ({ menuItemId, quantity })),
   };
+}
+
+export function validateMarkPaymentBody(body: unknown): "paid" {
+  if (!isRecord(body) || Object.keys(body).length !== 1 || body.status !== "paid") {
+    throw new HttpError(400, "Request body must contain only status: paid");
+  }
+  return "paid";
+}
+
+export function validateReportDate(value: unknown): { date: string; start: Date; end: Date } {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HttpError(400, "date must use YYYY-MM-DD format");
+  }
+  const calendarDate = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== value) {
+    throw new HttpError(400, "date must be a valid date");
+  }
+
+  // The restaurant operates in Nepal Standard Time (UTC+05:45).
+  const start = new Date(`${value}T00:00:00.000+05:45`);
+  return { date: value, start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000) };
 }
 
 export function validateOrderStatus(value: unknown): OrderStatus {

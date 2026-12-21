@@ -7,7 +7,7 @@ export default function HomePage() {
             <span className="brand-mark" aria-hidden="true">H</span>
             <span className="brand-copy"><span className="brand-name">Himalayan</span><span className="brand-subtitle">Restaurant · Nepal</span></span>
           </a>
-          <span className="home-open-label"><span className="table-badge-dot" /> MADE FRESH, WITH CARE</span>
+          <div className="home-open-label"><span className="table-badge-dot" /> MADE FRESH, WITH CARE <a href="/register-restaurant">For restaurant owners</a></div>
         </header>
         <section className="home-welcome">
           <p className="eyebrow"><span className="eyebrow-line" /> WELCOME TO OUR TABLE</p>

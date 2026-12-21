@@ -12,7 +12,9 @@
     "start": "node --experimental-strip-types src/server.ts",
     "test": "node --experimental-strip-types --test tests/backend.test.ts",
     "test:integration": "node --experimental-strip-types --test tests/integration.test.ts",
-    "seed": "node --experimental-strip-types src/scripts/seed.ts"
+    "seed": "node --experimental-strip-types src/scripts/seed.ts",
+    "tenant:create": "node --experimental-strip-types src/scripts/createTenant.ts",
+    "tenant:transfer-admin": "node --experimental-strip-types src/scripts/transferTenantAdmin.ts"
   },
   "keywords": [],
   "author": "",
